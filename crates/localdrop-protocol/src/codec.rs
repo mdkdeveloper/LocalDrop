@@ -187,10 +187,18 @@ mod tests {
             offset: 7 * SEGMENT_LEN,
             len: 1,
         }]);
-        roundtrip_all(&[SegmentTrailer {
-            segment: 7,
-            blake3: [5; 32],
-        }]);
+        roundtrip_all(&[
+            SegmentTrailer {
+                segment: 7,
+                blake3: [5; 32],
+                skip: None,
+            },
+            SegmentTrailer {
+                segment: 8,
+                blake3: [0; 32],
+                skip: Some(SkipReason::SourceChanged),
+            },
+        ]);
         roundtrip_all(&[EntryTrailer {
             index: 1,
             content_hash: [6; 32],

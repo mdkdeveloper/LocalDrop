@@ -72,8 +72,12 @@ folder sync, delivery through a third device when the sender is offline.
 - **transport** — opens/accepts QUIC connections and runs the membership handshake.
   Output is an authenticated peer (public key + address).
 - **protocol** — serializable messages and framing; no I/O.
-- **engine** *(planned crate `localdrop-engine`)* — job planning (manifest → units),
-  pair queues, send/receive pipelines, resume, progress.
+- **engine** (`localdrop-engine`) — unit planning (manifest → units) and the streaming
+  send/receive pipelines over any `AsyncRead`/`AsyncWrite`: chunked reads with BLAKE3 in
+  the same pass, segment and entry trailers, `.ldpart` temp files, batched flush and
+  rename. The pair queues themselves (offer, accept, one unit in flight, `UnitDone`,
+  `JobDone`) run in `localdrop-node`, one task per connected device, because they tie
+  sessions, the store and events together. Resume inside a file follows in M3b.
 - **fs** *(planned crate `localdrop-fs`)* — `FileAccess` abstraction (paths on desktop,
   URIs/fds on mobile), shares and permission resolution, safe path resolution, conflict
   detection and modes, temp-file finalizing and job journal

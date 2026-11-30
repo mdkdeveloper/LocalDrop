@@ -17,6 +17,7 @@ pub mod fake;
 mod manifest;
 mod network;
 pub mod settings;
+mod transfers;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -40,6 +41,7 @@ pub use settings::{NetworkSelection, OnNewNetwork, Settings, StateDir};
 use tokio::sync::mpsc;
 
 use crate::network::{Shared, key_matches};
+use crate::transfers::{LinkCmd, ReceiveConfig};
 
 /// Joins (or re-joins) a group in `dir` (the join form, `join` / `d-join`): checks the
 /// password rule, derives the key (slow: Argon2id, run it off the UI thread), keeps or
@@ -126,6 +128,9 @@ impl Node {
         let joined = dir.load()?;
         let mut config = NodeConfig::new(joined.settings.device_name.clone());
         config.listen_port = joined.settings.listen_port;
+        if let Some(inbox) = &joined.settings.inbox_dir {
+            config.inbox_dir = inbox.clone();
+        }
         Ok(Self::build(
             config,
             joined.identity,
@@ -147,14 +152,17 @@ impl Node {
         dir: Option<StateDir>,
     ) -> (Self, mpsc::UnboundedReceiver<NodeEvent>) {
         let (events_tx, events_rx) = mpsc::unbounded_channel();
-        let shared = Arc::new(Shared::new(
-            settings,
-            dir,
-            events_tx.clone(),
-            DeviceIdentity::from_secret_bytes(&identity.secret_bytes()),
-            group_key.clone(),
-            Arc::clone(&store),
-        ));
+        let shared = Self::shared(
+            Shared::new(
+                settings,
+                dir,
+                events_tx.clone(),
+                DeviceIdentity::from_secret_bytes(&identity.secret_bytes()),
+                group_key.clone(),
+                Arc::clone(&store),
+            ),
+            &config,
+        );
         (
             Self {
                 config,
@@ -166,6 +174,16 @@ impl Node {
             },
             events_rx,
         )
+    }
+
+    fn shared(shared: Shared, config: &NodeConfig) -> Arc<Shared> {
+        *shared.recv_cfg.lock().expect("poisoned") = ReceiveConfig {
+            inbox_dir: config.inbox_dir.clone(),
+            deferred_inbox_dir: config.deferred_inbox_dir.clone(),
+            job_subfolder: config.job_subfolder,
+            accept: config.accept.clone(),
+        };
+        Arc::new(shared)
     }
 
     // -- Lifecycle ----------------------------------------------------------------------
@@ -259,6 +277,34 @@ impl Node {
             self.shared.start().await;
         }
         Ok(())
+    }
+
+    /// Where pushed files land now.
+    pub fn inbox_dir(&self) -> PathBuf {
+        self.shared
+            .recv_cfg
+            .lock()
+            .expect("poisoned")
+            .inbox_dir
+            .clone()
+    }
+
+    /// Changes where pushed files land (saved in the settings). Jobs that are already
+    /// being received keep their folder.
+    pub fn set_inbox_dir(&self, dir: PathBuf) -> Result<()> {
+        self.update_settings(|s| s.inbox_dir = Some(dir.clone()))?;
+        self.shared.recv_cfg.lock().expect("poisoned").inbox_dir = dir;
+        Ok(())
+    }
+
+    /// The incoming accept policy for devices without an override.
+    pub fn set_default_accept(&self, policy: AcceptPolicy) {
+        self.shared
+            .recv_cfg
+            .lock()
+            .expect("poisoned")
+            .accept
+            .default = policy;
     }
 
     // -- Group --------------------------------------------------------------------------
@@ -530,9 +576,10 @@ impl Node {
     // -- Jobs ---------------------------------------------------------------------------
 
     /// Sends files and folders: live if the target is online, otherwise queued until it
-    /// shows up ("send ahead"). Until the transport exists every job is queued.
+    /// shows up ("send ahead").
     pub fn send(&self, req: SendRequest) -> Result<JobId> {
-        self.queue_send(req)
+        let live = self.shared.is_connected(&req.target);
+        self.enqueue(req, !live)
     }
 
     /// Queues a job for a known device. It is offered automatically the next time the
@@ -540,6 +587,10 @@ impl Node {
     ///
     /// Only metadata is collected here; files are not read or hashed until they are sent.
     pub fn queue_send(&self, req: SendRequest) -> Result<JobId> {
+        self.enqueue(req, true)
+    }
+
+    fn enqueue(&self, req: SendRequest, deferred: bool) -> Result<JobId> {
         if self.store.device(&req.target)?.is_none() {
             return Err(Error::UnknownDevice(req.target));
         }
@@ -559,7 +610,7 @@ impl Node {
             direction: Direction::Outgoing,
             name: scanned.name,
             destination: req.destination,
-            deferred: true,
+            deferred,
             entries: scanned.entries,
             storage,
             total_bytes: scanned.total_bytes,
@@ -575,6 +626,7 @@ impl Node {
         self.emit(NodeEvent::JobAdded {
             job: JobView::from(&job),
         });
+        self.shared.link_cmd(&req.target, LinkCmd::Kick);
         Ok(id)
     }
 
@@ -595,6 +647,7 @@ impl Node {
             (JobAction::Resume, JobState::Paused) => Some(JobState::Waiting),
             (JobAction::MoveToTop, s) if s.is_active() => {
                 self.store.move_to_top(&id)?;
+                self.shared.link_cmd(&job.peer, LinkCmd::Kick);
                 None
             }
             (JobAction::Cancel, s) if s.is_active() || s == JobState::NoAnswer => {
@@ -618,13 +671,27 @@ impl Node {
                 drop_cache(&job);
             }
             self.emit(NodeEvent::JobStateChanged { id, state });
+            self.shared.link_cmd(&job.peer, LinkCmd::Action(id, action));
         }
         Ok(())
     }
 
-    /// Answers an incoming request (accept policy `Ask`). (M3)
-    pub fn answer_request(&self, _id: JobId, _answer: AcceptAnswer) -> Result<()> {
-        Err(Error::NotImplemented("incoming requests"))
+    /// Answers an incoming request (accept policy `Ask`). With `always`, later jobs from
+    /// the same device are accepted without asking.
+    pub fn answer_request(&self, id: JobId, answer: AcceptAnswer) -> Result<()> {
+        let job = self.store.job(&id)?.ok_or(Error::NotFound)?;
+        if job.direction != Direction::Incoming || job.state != JobState::AwaitingAccept {
+            return Err(Error::InvalidState);
+        }
+        if !self.shared.is_connected(&job.peer) {
+            return Err(Error::Transport("the device is not connected".into()));
+        }
+        if answer.accept && answer.always {
+            self.set_device_accept(job.peer, Some(AcceptPolicy::AutoAccept))?;
+        }
+        self.shared
+            .link_cmd(&job.peer, LinkCmd::Answer(id, answer.accept));
+        Ok(())
     }
 
     /// Answers a conflict dialog; `None` cancels the job. (M4)

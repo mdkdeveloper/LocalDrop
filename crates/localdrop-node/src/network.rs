@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use localdrop_core::{DeviceId, DeviceIdentity, GroupKey};
+use localdrop_core::{DeviceId, DeviceIdentity, GroupKey, JobId};
 use localdrop_discovery::Subnet;
 use localdrop_discovery::net::{NetworkId, list_interfaces, network_id};
 use localdrop_discovery::{
     ActiveInterface, DiscoveryEvent, DiscoveryService, InterfaceClass, NetInterface, NetworkKey,
     ServiceConfig,
 };
+use localdrop_engine::Limits;
 use localdrop_store::Store;
 use localdrop_transport::{Endpoint, Session};
 use tokio::sync::mpsc::{self, UnboundedSender};
@@ -23,6 +24,7 @@ use tokio::task::JoinHandle;
 use crate::NodeEvent;
 use crate::api::{NetworkTrust, NetworkView};
 use crate::settings::{NetworkSelection, OnNewNetwork, Settings, StateDir};
+use crate::transfers::{Inbound, LinkCmd, ReceiveConfig};
 
 /// How often interfaces are polled for changes; a change must also be stable for one
 /// more poll before discovery restarts (debounce for roaming and DHCP renewals).
@@ -170,6 +172,14 @@ pub(crate) struct Shared {
     /// Subnets discovery runs on; incoming connections must come from one of them.
     pub active_subnets: Arc<std::sync::RwLock<Vec<Subnet>>>,
     pub endpoint: Mutex<Option<Endpoint>>,
+    /// The task serving each connected device's queues (by session id).
+    pub links: Mutex<HashMap<DeviceId, (usize, UnboundedSender<LinkCmd>)>>,
+    /// Receiver state of incoming jobs.
+    pub inbound: Mutex<HashMap<JobId, Inbound>>,
+    /// Receive folders and accept policy.
+    pub recv_cfg: Mutex<ReceiveConfig>,
+    /// Engine sizes (smaller in tests).
+    pub limits: Limits,
     run: tokio::sync::Mutex<Runtime>,
     asked: Mutex<HashSet<NetworkKey>>,
 }
@@ -211,9 +221,24 @@ impl Shared {
             dialing: Mutex::new(HashMap::new()),
             active_subnets: Arc::new(std::sync::RwLock::new(Vec::new())),
             endpoint: Mutex::new(None),
+            links: Mutex::new(HashMap::new()),
+            inbound: Mutex::new(HashMap::new()),
+            recv_cfg: Mutex::new(ReceiveConfig {
+                inbox_dir: crate::config::default_inbox(),
+                deferred_inbox_dir: None,
+                job_subfolder: true,
+                accept: localdrop_core::AcceptSettings::default(),
+            }),
+            limits: Limits::default(),
             run: tokio::sync::Mutex::new(Runtime::default()),
             asked: Mutex::new(HashSet::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
     }
 
     #[cfg(test)]

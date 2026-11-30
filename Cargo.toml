@@ -17,6 +17,7 @@ localdrop-protocol = { path = "crates/localdrop-protocol", version = "0.1.0" }
 localdrop-transport = { path = "crates/localdrop-transport", version = "0.1.0" }
 localdrop-store = { path = "crates/localdrop-store", version = "0.1.0" }
 localdrop-node = { path = "crates/localdrop-node", version = "0.1.0" }
+localdrop-engine = { path = "crates/localdrop-engine", version = "0.1.0" }
 
 # Crypto
 argon2 = "0.5"

@@ -44,6 +44,8 @@ pub trait Jobs: Send + Sync {
     fn set_state(&self, id: &JobId, state: JobState) -> Result<()>;
     /// Updates a job's progress.
     fn set_progress(&self, id: &JobId, bytes_done: u64) -> Result<()>;
+    /// Changes a job in place (e.g. the receiver records where its files go).
+    fn update_job(&self, id: &JobId, f: &mut dyn FnMut(&mut Job)) -> Result<()>;
     /// Moves a job to the front of its pair queue.
     fn move_to_top(&self, id: &JobId) -> Result<()>;
     /// Removes a job.

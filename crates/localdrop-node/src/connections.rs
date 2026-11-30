@@ -303,14 +303,8 @@ impl Shared {
             });
         }
 
-        // Control messages beyond Ping/Pong belong to the transfer engine (M3).
-        if let Some(mut rx) = s.take_incoming() {
-            tokio::spawn(async move {
-                while let Some(m) = rx.recv().await {
-                    tracing::debug!(device = %id, "control message not handled yet: {m:?}");
-                }
-            });
-        }
+        // Jobs in both directions run over this session from now on.
+        self.start_link(Arc::clone(&s));
         let me = Arc::clone(self);
         tokio::spawn(async move {
             let why = s.closed().await;
@@ -359,7 +353,7 @@ impl Shared {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::Ordering;
 
     use localdrop_core::{GroupConfig, GroupKey, KdfParams};
@@ -381,7 +375,7 @@ mod tests {
     }
 
     /// A node whose only network is loopback, trusted.
-    fn node(pw: &str, name: &str) -> (Arc<Shared>, mpsc::UnboundedReceiver<NodeEvent>) {
+    pub(crate) fn node(pw: &str, name: &str) -> (Arc<Shared>, mpsc::UnboundedReceiver<NodeEvent>) {
         let lo = NetInterface {
             name: "lo-test".into(),
             label: "lo-test".into(),
@@ -414,12 +408,21 @@ mod tests {
                 key(pw),
                 Arc::new(localdrop_store::MemoryStore::new()),
             )
-            .with_lister(move || vec![lo.clone()]),
+            .with_lister(move || vec![lo.clone()])
+            // Small sizes, so tests see several units and segments.
+            .with_limits(localdrop_engine::Limits {
+                large_threshold: 64 * 1024,
+                bundle_target: 64 * 1024,
+                bundle_max_files: 50,
+                segment_len: 10_000,
+                chunk_len: 4096,
+                chunks_in_flight: 2,
+            }),
         );
         (shared, rx)
     }
 
-    async fn next(
+    pub(crate) async fn next(
         rx: &mut mpsc::UnboundedReceiver<NodeEvent>,
         f: impl Fn(&NodeEvent) -> bool,
     ) -> NodeEvent {
@@ -435,7 +438,7 @@ mod tests {
         .expect("event in time")
     }
 
-    fn port(s: &Shared) -> u16 {
+    pub(crate) fn port(s: &Shared) -> u16 {
         s.endpoint().unwrap().local_addr().unwrap().port()
     }
 

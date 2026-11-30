@@ -15,6 +15,7 @@ mod session;
 
 pub use handshake::Role;
 pub use quic::{ALPN, Endpoint, HANDSHAKE_TIMEOUT, Incoming};
+pub use quinn::{RecvStream, SendStream};
 pub use session::{PING_TIMEOUT, PeerInfo, Session, code};
 
 /// Port used by *Connect by address* when none is given: devices that want to be

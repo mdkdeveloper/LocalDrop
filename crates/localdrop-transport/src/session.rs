@@ -124,6 +124,16 @@ impl Session {
         }
     }
 
+    /// Opens a unidirectional stream for one unit of a job (`docs/protocol.md#unit-data-streams`).
+    pub async fn open_uni(&self) -> Result<SendStream> {
+        self.conn.open_uni().await.map_err(|e| close_error(&e))
+    }
+
+    /// Waits for the next unit stream the peer opens.
+    pub async fn accept_uni(&self) -> Result<RecvStream> {
+        self.conn.accept_uni().await.map_err(|e| close_error(&e))
+    }
+
     /// The control messages other than `Ping`/`Pong`; can be taken once.
     pub fn take_incoming(&self) -> Option<mpsc::UnboundedReceiver<ControlMessage>> {
         self.incoming.lock().expect("poisoned").take()

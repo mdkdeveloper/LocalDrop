@@ -33,6 +33,9 @@ time (one bundle), usually just one.
 - Hidden: leading dot (Linux, macOS, Android, iOS) plus `FILE_ATTRIBUTE_HIDDEN` on
   Windows; on macOS also `UF_HIDDEN`.
 - Windows: also `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED` so the search indexer ignores it.
+- *Implemented so far (M3a):* the leading dot only. The Windows and macOS attributes need
+  platform calls and must be cleared again before the final move (attributes travel
+  with the file); they come with `localdrop-fs` (M4).
 - `.ldpart` files are excluded from share listings, conflict checks, and "identical file"
   comparisons, and can never be targeted by remote requests.
 - Android **MediaStore** (the default inbox `Download/LocalDrop`): instead of a dot file
@@ -81,7 +84,7 @@ folder as a receive folder; it does not try to work around the sync client.
 - The writer runs on the blocking pool and receives 1 MiB chunks from the network task
   through a bounded channel (backpressure, see [transfers.md](transfers.md#large-files-multi-gb)).
 - Writes are sequential, at increasing offsets; the file is pre-allocated so a full disk
-  is detected at create time.
+  is detected at create time (files from 1 MiB on; smaller ones are written in one go).
 - The temp file is opened with exclusive create (`O_EXCL` / `CREATE_NEW`) so it never
   clobbers anything, and with share mode "read" on Windows so antivirus can scan it.
 
@@ -90,8 +93,20 @@ folder as a receive folder; it does not try to work around the sync client.
 Flushing every small file one by one would be slow (thousands of `fsync`s). Per unit:
 
 1. All files of the unit have been written and verified.
-2. Flush all their temp files (in parallel on the blocking pool).
-3. Rename all of them to their final names (in manifest order).
+2. Flush all their temp files (in parallel on the blocking pool). In practice each
+   verified temp file is handed, still open, to a small pool of threads that flushes
+   and closes it while the next files arrive, so the flushes overlap with receiving
+   and nothing is opened twice (closing is slow on Windows, where the virus scanner
+   runs on close).
+3. Rename all of them to their final names (in manifest order). Without a conflict
+   mode the move must not replace anything: it is done as a hard link to the final
+   name plus removing the temp name (atomic, fails if the name exists, then
+   `name (n).ext` is tried). File systems without hard links (FAT, exFAT, some network
+   drives) reserve the name with an exclusive create and rename over the placeholder.
+   Measured on Windows 11 / NTFS with Defender: 2 000 files of 10 KB finish in ~1.6 s
+   end to end over loopback, vs. 0.1 s for one 20 MB file, almost all of it creating
+   and moving files; the "≤ 2× one file" target of M3 holds on a 100 Mbit/s link but
+   not on gigabit there, and is to be measured on Linux and macOS.
 4. Flush each touched directory once (Unix; on Windows the rename is journaled by NTFS).
 5. Persist "unit done" in the job state, then send `UnitDone`.
 
