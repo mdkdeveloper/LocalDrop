@@ -1,0 +1,18 @@
+[package]
+name = "localdrop-fs"
+description = "LocalDrop shares: whitelist, permissions, safe path resolution and file operations."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+localdrop-core.workspace = true
+localdrop-protocol.workspace = true
+serde.workspace = true
+trash.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

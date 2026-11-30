@@ -129,6 +129,17 @@ impl Session {
         self.conn.open_uni().await.map_err(|e| close_error(&e))
     }
 
+    /// Opens a request stream (`docs/protocol.md#remote-requests-shares`).
+    pub async fn open_bi(&self) -> Result<(SendStream, RecvStream)> {
+        self.conn.open_bi().await.map_err(|e| close_error(&e))
+    }
+
+    /// Waits for the next request stream the peer opens (after the handshake and
+    /// control streams, every bidirectional stream is a request).
+    pub async fn accept_bi(&self) -> Result<(SendStream, RecvStream)> {
+        self.conn.accept_bi().await.map_err(|e| close_error(&e))
+    }
+
     /// Waits for the next unit stream the peer opens.
     pub async fn accept_uni(&self) -> Result<RecvStream> {
         self.conn.accept_uni().await.map_err(|e| close_error(&e))

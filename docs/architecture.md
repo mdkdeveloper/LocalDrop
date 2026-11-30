@@ -78,10 +78,11 @@ folder sync, delivery through a third device when the sender is offline.
   rename. The pair queues themselves (offer, accept, one unit in flight, `UnitDone`,
   `JobDone`) run in `localdrop-node`, one task per connected device, because they tie
   sessions, the store and events together. Resume inside a file follows in M3b.
-- **fs** *(planned crate `localdrop-fs`)* — `FileAccess` abstraction (paths on desktop,
-  URIs/fds on mobile), shares and permission resolution, safe path resolution, conflict
-  detection and modes, temp-file finalizing and job journal
-  ([receiving.md](receiving.md)), backups and app trash.
+- **fs** (`localdrop-fs`) — shares and permission resolution, safe path resolution,
+  listing, search, delete (OS trash via the `trash` crate, or permanent), new folders
+  (M4a). Planned: the `FileAccess` abstraction (URIs/fds on mobile), conflict detection
+  and modes with the job journal ([receiving.md](receiving.md)), backups and app trash.
+  The request handlers that use it live in `localdrop-node` (`requests.rs`).
 - **store** — persistence behind traits (`KnownDevices`, `Outbox` → jobs, settings);
   `RedbStore` (one `redb` file: devices, jobs with their manifests kept apart, receiver
   state per incoming job) and `MemoryStore` for tests.

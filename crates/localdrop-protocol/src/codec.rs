@@ -227,6 +227,7 @@ mod tests {
             Request::Download {
                 share_id,
                 paths: vec!["a".into()],
+                job_id: JobId([2; 16]),
             },
             Request::Delete {
                 share_id,

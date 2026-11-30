@@ -9,8 +9,9 @@ Implemented as types in `localdrop-protocol` (`messages.rs`, limits and helpers 
 network since M2 (`localdrop-transport`). Since M3a jobs run over it too: `JobOffer`,
 `ManifestChunk`, `JobPending{AwaitingAccept | LowSpace}`, `JobAccept` (with `resume` since
 M3b), `JobReject`, `SegmentFailed`, `FileSkipped`, `UnitDone`, `JobDone`, `JobPause` /
-`JobResume` / `JobCancel`, `Progress` and unit data streams. Conflicts and request streams
-follow in M4.
+`JobResume` / `JobCancel`, `Progress` and unit data streams. Since M4a request streams
+carry all requests (`ListShares`, `ListDir`, `Stat`, `Search`, `Download`, `Delete`,
+`MakeDir`); uploads into shares and conflicts follow in M4b.
 
 ## Streams
 
@@ -154,7 +155,7 @@ browsing stays responsive during a large transfer.
 | `ListDir{share_id, path, cursor}` | `DirPage{entries[{name, kind, size, mtime}], next_cursor}` | `browse` |
 | `Stat{share_id, paths[]}` | `Stats[...]` | `browse` |
 | `Search{share_ids[], query, cursor}` | `SearchPage{hits[{share_id, path, kind, size, mtime}], next_cursor}` | `browse` on each share |
-| `Download{share_id, paths[]}` | `DownloadStarted{job_id}` — the owner creates a job to the requester in its outgoing queue | `browse` + `download` |
+| `Download{share_id, paths[], job_id}` | `DownloadStarted{job_id}` — the owner creates a job with that id to the requester in its outgoing queue. The requester picks the id and records where the files go (accepted, no dialog) before asking, so the offer can't overtake the answer. Parts of the paths the requester may not download (nested shares), the internal folder and temp files are left out. | `browse` + `download` on every path |
 | `Delete{share_id, paths[]}` | `DeleteResult[{path, ok \| error}]` | `delete ≠ Deny`; the owner applies `Trash`/`Permanent` |
 | `MakeDir{share_id, path}` | `Ok \| Error` | `upload` |
 
@@ -162,6 +163,11 @@ browsing stays responsive during a large transfer.
 the owner, and only inside shares the requester may browse; an empty `share_ids` means
 all of them. The owner caps work per request (time and hits per page) so a search can't
 stall it.
+
+Every request stream carries exactly one request frame and one response frame; the
+requester finishes its side after the request, the owner after the response. Per-path
+errors in `DeleteResult` say only *not found* or *not allowed*, not why (a peer can't
+probe what is outside the share).
 
 `kind` is `File`, `Dir` or `Symlink` (listed, never followed); times are Unix
 milliseconds; cursors are opaque bytes issued by the owner. Any request can be answered

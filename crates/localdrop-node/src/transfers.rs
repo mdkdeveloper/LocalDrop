@@ -253,6 +253,42 @@ impl Shared {
         })
     }
 
+    /// Puts a new outgoing job at the end of its pair queue, reports it and wakes the
+    /// task serving the device.
+    pub(crate) fn insert_outgoing(
+        &self,
+        id: JobId,
+        target: DeviceId,
+        scanned: crate::manifest::Scanned,
+        destination: Destination,
+        deferred: bool,
+        storage: SourceStorage,
+    ) -> Result<JobId> {
+        self.store.insert_job(Job {
+            id,
+            peer: target,
+            direction: Direction::Outgoing,
+            name: scanned.name,
+            destination,
+            deferred,
+            entries: scanned.entries,
+            storage,
+            total_bytes: scanned.total_bytes,
+            bytes_done: 0,
+            position: 0,
+            created_unix: now_unix(),
+            expires_unix: None,
+            state: JobState::Waiting,
+        })?;
+        let job = self.store.job(&id)?.ok_or(Error::NotFound)?;
+        tracing::info!(%id, %target, files = job.entries.len(), "job queued");
+        self.emit(NodeEvent::JobAdded {
+            job: JobView::from(&job),
+        });
+        self.link_cmd(&target, LinkCmd::Kick);
+        Ok(id)
+    }
+
     fn set_job_state(&self, id: &JobId, state: JobState) {
         let changed = self
             .store
@@ -396,6 +432,12 @@ impl Link {
                 Some(i) = internal.recv() => self.on_internal(i).await,
                 st = s.accept_uni() => match st {
                     Ok(st) => self.on_stream(st),
+                    Err(_) => break,
+                },
+                rq = s.accept_bi() => match rq {
+                    Ok((send, recv)) => {
+                        tokio::spawn(Arc::clone(&self.shared).serve_request(self.peer, send, recv));
+                    }
                     Err(_) => break,
                 },
                 _ = tick.tick() => self.report_progress().await,
@@ -781,15 +823,30 @@ impl Link {
                     tracing::warn!(%id, "can't store the incoming job: {e}");
                     return;
                 }
-                let _ = self
+                // A download this device asked for has its state (folder, accepted)
+                // already; anything else starts fresh.
+                let requested = self
                     .shared
                     .store
-                    .put_receiver_state(&id, &ReceiverState::default());
+                    .receiver_state(&id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|st| st.accepted);
+                if !requested {
+                    let _ = self
+                        .shared
+                        .store
+                        .put_receiver_state(&id, &ReceiverState::default());
+                }
                 let Some(job) = self.job(&id) else { return };
                 self.shared.emit(NodeEvent::JobAdded {
                     job: JobView::from(&job),
                 });
-                self.apply_policy(&job, &offer).await;
+                if requested {
+                    self.accept(id).await;
+                } else {
+                    self.apply_policy(&job, &offer).await;
+                }
             }
         }
     }
@@ -1775,7 +1832,7 @@ fn new_folder(path: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
 
     use super::*;
@@ -1783,7 +1840,7 @@ mod tests {
     use crate::manifest;
 
     /// Two connected nodes; B receives into a temporary inbox.
-    async fn pair() -> (
+    pub(crate) async fn pair() -> (
         Arc<Shared>,
         mpsc::UnboundedReceiver<NodeEvent>,
         Arc<Shared>,
@@ -1832,7 +1889,10 @@ mod tests {
         id
     }
 
-    async fn finished(rx: &mut mpsc::UnboundedReceiver<NodeEvent>, job: JobId) -> JobState {
+    pub(crate) async fn finished(
+        rx: &mut mpsc::UnboundedReceiver<NodeEvent>,
+        job: JobId,
+    ) -> JobState {
         let e = next(rx, |e| {
             matches!(e, NodeEvent::JobStateChanged { id, state } if *id == job && state.is_finished())
         })

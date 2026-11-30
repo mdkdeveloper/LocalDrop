@@ -111,6 +111,9 @@ pub struct Settings {
     /// Where pushed files land; `None` = the platform default (`Downloads/LocalDrop`).
     #[serde(default)]
     pub inbox_dir: Option<std::path::PathBuf>,
+    /// Shared folders and their app-wide defaults (`docs/shares.md`).
+    #[serde(default)]
+    pub shares: localdrop_fs::ShareConfig,
 }
 
 impl Settings {
@@ -126,6 +129,7 @@ impl Settings {
             remembered_addresses: Vec::new(),
             kdf: KdfParams::V1,
             inbox_dir: None,
+            shares: localdrop_fs::ShareConfig::default(),
         }
     }
 
