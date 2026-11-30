@@ -43,12 +43,25 @@ pub struct NodeConfig {
     pub outbox_storage: OutboxStorage,
 }
 
+/// `Downloads/LocalDrop` in the user's home folder (desktop default); the app passes
+/// the platform's folder on mobile.
+pub(crate) fn default_inbox() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .filter(|h| h.is_dir())
+        .map_or_else(
+            || std::env::temp_dir().join("localdrop-inbox"),
+            |h| h.join("Downloads").join("LocalDrop"),
+        )
+}
+
 impl NodeConfig {
     /// Config with defaults for the current platform.
     pub fn new(device_name: impl Into<String>) -> Self {
         Self {
             device_name: device_name.into(),
-            inbox_dir: std::env::temp_dir().join("localdrop-inbox"),
+            inbox_dir: default_inbox(),
             deferred_inbox_dir: None,
             job_subfolder: true,
             listen_port: 0,

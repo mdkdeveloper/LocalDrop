@@ -8,7 +8,10 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use localdrop_core::{DeviceId, KdfParams};
 use localdrop_discovery::net::list_interfaces;
-use localdrop_node::{NetworkTrust, Node, NodeEvent, Presence, StateDir};
+use localdrop_node::{
+    Destination, Direction, JobState, NetworkTrust, Node, NodeEvent, Presence, SendRequest,
+    StateDir,
+};
 use localdrop_store::MemoryStore;
 
 #[derive(Parser)]
@@ -45,8 +48,13 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Run in the foreground: discover group members and print what happens.
-    Run,
+    /// Run in the foreground: discover group members, receive files and print what
+    /// happens.
+    Run {
+        /// Receive into this folder from now on (saved; default `Downloads/LocalDrop`).
+        #[arg(long)]
+        inbox: Option<PathBuf>,
+    },
     /// Look for group members for a few seconds and list them.
     Peers {
         /// Seconds to listen.
@@ -105,13 +113,17 @@ enum Command {
         #[arg(long)]
         forget_devices: bool,
     },
-    /// Send files to an online device now (M3).
+    /// Wait until a device is online, send files and folders to its inbox and show the
+    /// progress until they are delivered.
     Send {
-        /// Target device id.
-        device: DeviceId,
+        /// Device id, the start of one, or its name.
+        device: String,
         /// Files and folders to send.
         #[arg(required = true)]
         files: Vec<PathBuf>,
+        /// Seconds to wait for the device to come online.
+        #[arg(long, default_value_t = 15)]
+        wait: u64,
     },
     /// Queue files for a known device; delivered when it comes online (M5).
     Queue {
@@ -121,7 +133,7 @@ enum Command {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// Show the job queues and history (M3).
+    /// Show the job queues and history (needs the persistent store, M3b).
     Jobs,
 }
 
@@ -212,8 +224,12 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
             Ok(())
         }
 
-        Command::Run => {
+        Command::Run { inbox } => {
             let (node, mut events) = open(&dir)?;
+            if let Some(inbox) = inbox {
+                std::fs::create_dir_all(&inbox)?;
+                node.set_inbox_dir(std::fs::canonicalize(&inbox)?)?;
+            }
             let info = node.group_info();
             println!(
                 "{} in group {} ({}) as {}. Ctrl+C to stop.",
@@ -226,6 +242,7 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
             if let Some(port) = node.listen_port() {
                 println!("listening on UDP port {port}");
             }
+            println!("receiving into {}", node.inbox_dir().display());
             loop {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => break,
@@ -365,26 +382,7 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
         } => {
             let (node, mut events) = open(&dir)?;
             node.start().await?;
-            let deadline = tokio::time::sleep(Duration::from_secs(wait));
-            tokio::pin!(deadline);
-            let target = loop {
-                if let Some(d) = find_online(&node, &device)? {
-                    break d;
-                }
-                tokio::select! {
-                    _ = &mut deadline => {
-                        node.stop().await?;
-                        return Err(localdrop_core::Error::Transport(format!(
-                            "“{device}” didn't come online in {wait} s (see `localdrop peers`)"
-                        )));
-                    }
-                    Some(ev) = events.recv() => {
-                        if let NodeEvent::KeyMismatch { device, name } = &ev {
-                            eprintln!("{name} ({device}) presented another key and was refused");
-                        }
-                    }
-                }
-            };
+            let target = wait_online(&node, &mut events, &device, wait).await?;
             println!("{} ({}) is online", target.1, target.0);
             for i in 0..count {
                 match node.ping(target.0).await {
@@ -445,9 +443,145 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
             Ok(())
         }
 
-        Command::Send { .. } | Command::Queue { .. } | Command::Jobs => Err(
-            localdrop_core::Error::NotImplemented("sending needs the transfer engine (M3)"),
-        ),
+        Command::Send {
+            device,
+            files,
+            wait,
+        } => {
+            let (node, mut events) = open(&dir)?;
+            node.start().await?;
+            let (target, name) = wait_online(&node, &mut events, &device, wait).await?;
+            let id = node.send(SendRequest {
+                target,
+                sources: files,
+                destination: Destination::Inbox,
+            })?;
+            let job = node
+                .jobs()?
+                .into_iter()
+                .find(|j| j.id == id)
+                .ok_or(localdrop_core::Error::NotFound)?;
+            println!(
+                "sending “{}” to {name}: {} file(s), {}",
+                job.name,
+                job.files_total,
+                size(job.bytes_total)
+            );
+            let started = std::time::Instant::now();
+            let state = loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {
+                        node.job_action(id, localdrop_node::JobAction::Cancel)?;
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        break JobState::Cancelled;
+                    }
+                    Some(ev) = events.recv() => match ev {
+                        NodeEvent::JobProgress { id: j, bytes_done, bytes_total, speed_bps } if j == id => {
+                            print!(
+                                "\r{} / {} · {}/s      ",
+                                size(bytes_done),
+                                size(bytes_total),
+                                size(speed_bps)
+                            );
+                            let _ = std::io::Write::flush(&mut std::io::stdout());
+                        }
+                        NodeEvent::JobStateChanged { id: j, state } if j == id => {
+                            if state.is_finished() || state == JobState::NoAnswer {
+                                break state;
+                            }
+                            println!("\r{}", state_text(state));
+                        }
+                        NodeEvent::PeerOffline { device } | NodeEvent::PeerFound { device } if device == target => {
+                            println!("\r{name} went offline; waiting for it to come back…");
+                        }
+                        _ => {}
+                    }
+                }
+            };
+            let secs = started.elapsed().as_secs_f64();
+            println!(
+                "\r{} in {secs:.1} s ({}/s)                ",
+                state_text(state),
+                size((job.bytes_total as f64 / secs.max(0.001)) as u64)
+            );
+            node.stop().await?;
+            if matches!(state, JobState::Completed) {
+                Ok(())
+            } else {
+                Err(localdrop_core::Error::InvalidState)
+            }
+        }
+
+        Command::Queue { .. } => Err(localdrop_core::Error::NotImplemented(
+            "queueing for offline devices needs the persistent store (M5)",
+        )),
+        Command::Jobs => Err(localdrop_core::Error::NotImplemented(
+            "the job list needs the persistent store (M3b)",
+        )),
+    }
+}
+
+/// Starts looking for `query` and waits up to `wait` seconds until it is online.
+async fn wait_online(
+    node: &Node,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<NodeEvent>,
+    query: &str,
+    wait: u64,
+) -> localdrop_core::Result<(DeviceId, String)> {
+    let deadline = tokio::time::sleep(Duration::from_secs(wait));
+    tokio::pin!(deadline);
+    loop {
+        if let Some(d) = find_online(node, query)? {
+            return Ok(d);
+        }
+        tokio::select! {
+            _ = &mut deadline => {
+                node.stop().await?;
+                return Err(localdrop_core::Error::Transport(format!(
+                    "“{query}” didn't come online in {wait} s (see `localdrop peers`)"
+                )));
+            }
+            Some(ev) = events.recv() => {
+                if let NodeEvent::KeyMismatch { device, name } = &ev {
+                    eprintln!("{name} ({device}) presented another key and was refused");
+                }
+            }
+        }
+    }
+}
+
+/// `1.4 GB`, `820 KB`, `12 B` (decimal units, like file managers).
+fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = bytes as f64;
+    let mut u = 0;
+    while v >= 1000.0 && u + 1 < UNITS.len() {
+        v /= 1000.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
+}
+
+fn state_text(state: JobState) -> &'static str {
+    match state {
+        JobState::Waiting => "waiting for the device",
+        JobState::AwaitingAccept => "waiting for the other device to accept",
+        JobState::AwaitingConflictDecision => "waiting for a decision",
+        JobState::LowSpace => "paused: the other device is low on space",
+        JobState::InProgress => "sending",
+        JobState::Paused => "paused",
+        JobState::SourceChanged => "files changed",
+        JobState::NoAnswer => "no answer",
+        JobState::Completed => "done",
+        JobState::CompletedWithErrors => "done, but some files failed",
+        JobState::Rejected => "declined",
+        JobState::Failed => "failed",
+        JobState::Cancelled => "cancelled",
+        JobState::Expired => "expired",
     }
 }
 
@@ -495,6 +629,18 @@ fn print_event(node: &Node, ev: &NodeEvent) {
             println!("{t} {name} ({device}) presented a different key and was refused")
         }
         NodeEvent::PeerOffline { device } => println!("{t} lost {device}"),
+        NodeEvent::JobAdded { job } if job.direction == Direction::Incoming => println!(
+            "{t} receiving “{}” from {}: {} file(s), {}",
+            job.name,
+            job.peer,
+            job.files_total,
+            size(job.bytes_total)
+        ),
+        NodeEvent::JobAdded { job } => println!("{t} queued “{}” for {}", job.name, job.peer),
+        NodeEvent::JobStateChanged { id, state } => {
+            println!("{t} job {}: {}", &id.to_string()[..8], state_text(*state))
+        }
+        NodeEvent::JobProgress { .. } => {}
         other => println!("{t} {other:?}"),
     }
 }

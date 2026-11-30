@@ -108,6 +108,9 @@ pub struct Settings {
     /// password when changing it).
     #[serde(default)]
     pub kdf: KdfParams,
+    /// Where pushed files land; `None` = the platform default (`Downloads/LocalDrop`).
+    #[serde(default)]
+    pub inbox_dir: Option<std::path::PathBuf>,
 }
 
 impl Settings {
@@ -122,6 +125,7 @@ impl Settings {
             known_networks: Vec::new(),
             remembered_addresses: Vec::new(),
             kdf: KdfParams::V1,
+            inbox_dir: None,
         }
     }
 

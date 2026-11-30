@@ -100,13 +100,21 @@ keeps discovery running.
 
 | Command | Status | Screens |
 |---|---|---|
-| `send(SendRequest{target, sources, destination}) -> JobId` | ✔ queues; live sending M3 | `send`, `d-send`, `d-drop` |
+| `send(SendRequest{target, sources, destination}) -> JobId` | ✔ live when online (M3a), else queued; destination `Inbox` (shares M4) | `send`, `d-send`, `d-drop` |
 | `queue_send(SendRequest) -> JobId` | ✔ | `files-offline`, `d-offline` |
 | `jobs() -> Vec<JobView>` — active in queue order, then history | ✔ | `transfers`, `d-transfers`, `history` |
 | `job_action(id, JobAction)` | ✔ Pause, Resume, MoveToTop, Cancel, Clear; M3 RetryFailed, OfferAgain | `job-menu`, `d-job-menu`, `details` |
-| `answer_request(id, AcceptAnswer{accept, always})` | M3 | `incoming`, `d-incoming` |
+| `answer_request(id, AcceptAnswer{accept, always})` | ✔ (M3a); `always` sets the device's override to auto-accept; the 10-minute timeout follows in M3c | `incoming`, `d-incoming` |
+| `inbox_dir()` / `set_inbox_dir(path)` — saved in the settings | ✔ | `settings`, `d-general` |
 | `answer_conflict(id, Option<ConflictMode>)` — `None` cancels | M4 | `conflict`, `d-conflict`, `mirror`, `d-mirror` |
 | `answer_source_changed(id, SourceChangedChoice)` | M5 | `changed`, `d-changed` |
+
+Queued jobs to a device are offered as soon as it is connected, in queue order; while one
+job waits for the receiver's answer, the next ones go ahead. Progress arrives as
+`JobProgress` (~4/s, the receiver's written bytes) on both sides; `JobStateChanged` reports
+`InProgress`, `AwaitingAccept`, `Completed`, `CompletedWithErrors`, `Rejected` and
+`Cancelled`. A job whose device disconnects goes back to `Waiting` and continues with the
+files not yet received when it reconnects (inside one node run until `redb`, M3b).
 
 `send` scans files and folders for metadata only (no reading, no hashing); a folder keeps
 its structure, symbolic links are skipped. With `OutboxStorage::CopyToCache` the files

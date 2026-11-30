@@ -1,0 +1,1470 @@
+//! Jobs over a session (M3a): one task per connected device runs both pair queues
+//! (`docs/transfers.md#pair-queues`).
+//!
+//! **Outgoing**: jobs are offered in queue order, one offer at a time; accepted jobs are
+//! split into units and exactly one unit is in flight. A job the receiver holds
+//! (`JobPending`) is skipped until it answers. Files whose segment hash failed are sent
+//! again as a new unit at the end of the job, up to [`MAX_ATTEMPTS`] times.
+//!
+//! **Incoming**: an offer is checked, the accept policy applied, the destination chosen
+//! and `JobAccept` sent with the files already received (so a job offered again after a
+//! disconnect continues where it stopped). Every unit stream is written by the engine
+//! and answered with `UnitDone`; once every file has an outcome the receiver sends
+//! `JobDone`.
+//!
+//! The receiver's per-file state lives in memory for now; `redb` (M3b) makes it survive
+//! a restart.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use localdrop_core::{AcceptPolicy, AcceptSettings, DeviceId, Error, JobId, Result};
+use localdrop_engine::{
+    Limits, MAX_ATTEMPTS, ReceivePlan, SourceFile, TargetFile, Unit, UnitOutcome, plan_units,
+    read_unit_header, receive_unit, send_unit,
+};
+use localdrop_protocol::{
+    ControlMessage, Destination, EntryKind, FailedFile, FileFailReason, MAX_MANIFEST_ENTRIES,
+    ManifestEntry, PendingReason, RejectReason, SkipReason, UnitHeader, check_path_len,
+    manifest_chunks, sanitize_file_name,
+};
+use localdrop_store::{Direction, Job, JobEntry, JobState, SourceStorage};
+use localdrop_transport::{RecvStream, Session, code};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::AbortHandle;
+
+use crate::api::{JobAction, JobView};
+use crate::network::Shared;
+use crate::{NodeEvent, drop_cache, now_unix};
+
+/// How often receivers report progress (`Progress`, ~4 per second).
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+/// A request to the task serving one device.
+#[derive(Debug)]
+pub(crate) enum LinkCmd {
+    /// The outgoing queue changed: look for work.
+    Kick,
+    /// The user acted on a job of this device.
+    Action(JobId, JobAction),
+    /// The user answered an incoming request.
+    Answer(JobId, bool),
+}
+
+/// Where incoming files go and whether to ask first.
+#[derive(Debug, Clone)]
+pub(crate) struct ReceiveConfig {
+    pub inbox_dir: PathBuf,
+    pub deferred_inbox_dir: Option<PathBuf>,
+    pub job_subfolder: bool,
+    pub accept: AcceptSettings,
+}
+
+/// What the receiver knows about an incoming job, across reconnects.
+#[derive(Debug, Default)]
+pub(crate) struct Inbound {
+    root: Option<PathBuf>,
+    entries: Vec<ManifestEntry>,
+    done: HashMap<u32, PathBuf>,
+    failed: HashMap<u32, FileFailReason>,
+    attempts: HashMap<u32, u8>,
+    skipped: HashMap<u32, SkipReason>,
+    accepted: bool,
+}
+
+impl Inbound {
+    fn finished_bytes(&self) -> u64 {
+        self.entries
+            .iter()
+            .filter(|e| self.done.contains_key(&e.index))
+            .map(|e| e.size)
+            .sum()
+    }
+
+    /// Files that need no more data: received, failed for good, or given up by the sender.
+    fn settled(&self) -> HashSet<u32> {
+        self.done
+            .keys()
+            .chain(self.failed.keys())
+            .chain(self.skipped.keys())
+            .copied()
+            .collect()
+    }
+
+    fn all_settled(&self) -> bool {
+        let settled = self.settled();
+        self.entries
+            .iter()
+            .filter(|e| e.kind == EntryKind::File)
+            .all(|e| settled.contains(&e.index))
+    }
+
+    fn with_errors(&self) -> bool {
+        !self.failed.is_empty() || !self.skipped.is_empty()
+    }
+}
+
+impl Shared {
+    /// Starts the task that serves `s` (replacing the one of an older session).
+    pub(crate) fn start_link(self: &Arc<Self>, s: Arc<Session>) {
+        let Some(control) = s.take_incoming() else {
+            return;
+        };
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let peer = s.peer().device_id;
+        self.links
+            .lock()
+            .expect("poisoned")
+            .insert(peer, (s.stable_id(), cmd_tx));
+        let link = Link::new(Arc::clone(self), s);
+        tokio::spawn(link.run(control, cmd_rx));
+    }
+
+    /// Passes a command to the task serving `peer`, if it is connected.
+    pub(crate) fn link_cmd(&self, peer: &DeviceId, cmd: LinkCmd) {
+        if let Some((_, tx)) = self.links.lock().expect("poisoned").get(peer) {
+            let _ = tx.send(cmd);
+        }
+    }
+
+    fn set_job_state(&self, id: &JobId, state: JobState) {
+        let changed = self
+            .store
+            .job(id)
+            .ok()
+            .flatten()
+            .is_some_and(|j| j.state != state);
+        if changed && self.store.set_state(id, state).is_ok() {
+            self.emit(NodeEvent::JobStateChanged { id: *id, state });
+        }
+    }
+}
+
+enum Internal {
+    Sent {
+        job: JobId,
+        unit: u32,
+        result: Result<Vec<(u32, SkipReason)>>,
+    },
+    Received {
+        job: Option<JobId>,
+        result: Result<UnitOutcome>,
+    },
+}
+
+struct OutJob {
+    manifest: Vec<ManifestEntry>,
+    units: VecDeque<Unit>,
+    next_unit: u32,
+    attempts: HashMap<u32, u8>,
+    skipped: HashMap<u32, SkipReason>,
+    failed: HashMap<u32, FileFailReason>,
+    sent: Arc<AtomicU64>,
+}
+
+struct InFlight {
+    job: JobId,
+    unit: u32,
+    cancel: Option<oneshot::Sender<()>>,
+    acked: bool,
+    finished: bool,
+}
+
+struct Offer {
+    name: String,
+    destination: Destination,
+    total_files: u32,
+    total_bytes: u64,
+    deferred: bool,
+    entries: Vec<ManifestEntry>,
+}
+
+/// A receive task: which job it turned out to be, and how to stop it.
+struct Receiving {
+    job: Arc<OnceLock<JobId>>,
+    abort: AbortHandle,
+}
+
+struct Speed {
+    bytes: u64,
+    at: Instant,
+    bps: u64,
+}
+
+struct Link {
+    shared: Arc<Shared>,
+    s: Arc<Session>,
+    peer: DeviceId,
+    limits: Limits,
+    internal_tx: mpsc::UnboundedSender<Internal>,
+    internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
+    // Outgoing.
+    offered: Option<JobId>,
+    held: HashSet<JobId>,
+    out: HashMap<JobId, OutJob>,
+    in_flight: Option<InFlight>,
+    // Incoming.
+    offers: HashMap<JobId, Offer>,
+    plans: Arc<Mutex<HashMap<JobId, Arc<ReceivePlan>>>>,
+    receiving: Vec<Receiving>,
+    reported: HashMap<JobId, u64>,
+    speeds: HashMap<JobId, Speed>,
+}
+
+impl Link {
+    fn new(shared: Arc<Shared>, s: Arc<Session>) -> Self {
+        let (internal_tx, internal_rx) = mpsc::unbounded_channel();
+        Self {
+            peer: s.peer().device_id,
+            limits: shared.limits,
+            shared,
+            s,
+            internal_tx,
+            internal_rx: Some(internal_rx),
+            offered: None,
+            held: HashSet::new(),
+            out: HashMap::new(),
+            in_flight: None,
+            offers: HashMap::new(),
+            plans: Arc::default(),
+            receiving: Vec::new(),
+            reported: HashMap::new(),
+            speeds: HashMap::new(),
+        }
+    }
+
+    async fn run(
+        mut self,
+        mut control: mpsc::UnboundedReceiver<ControlMessage>,
+        mut cmds: mpsc::UnboundedReceiver<LinkCmd>,
+    ) {
+        let mut internal = self.internal_rx.take().expect("set in new");
+        let mut tick = tokio::time::interval(PROGRESS_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        self.pump().await;
+        loop {
+            let s = Arc::clone(&self.s);
+            tokio::select! {
+                m = control.recv() => match m {
+                    Some(m) => {
+                        if let Err(e) = self.on_control(m).await {
+                            tracing::warn!(peer = %self.peer, "protocol error: {e}");
+                            self.s.close(code::PROTOCOL, "protocol violation");
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                c = cmds.recv() => match c {
+                    Some(c) => self.on_cmd(c).await,
+                    None => break,
+                },
+                Some(i) = internal.recv() => self.on_internal(i).await,
+                st = s.accept_uni() => match st {
+                    Ok(st) => self.on_stream(st),
+                    Err(_) => break,
+                },
+                _ = tick.tick() => self.report_progress().await,
+            }
+        }
+        self.on_exit();
+    }
+
+    async fn send(&self, m: ControlMessage) {
+        if let Err(e) = self.s.send(&m).await {
+            tracing::debug!(peer = %self.peer, "control send failed: {e}");
+        }
+    }
+
+    fn job(&self, id: &JobId) -> Option<Job> {
+        self.shared
+            .store
+            .job(id)
+            .ok()
+            .flatten()
+            .filter(|j| j.peer == self.peer)
+    }
+
+    // -- Outgoing ------------------------------------------------------------------------
+
+    /// Offers the next job or starts the next unit, in queue order.
+    async fn pump(&mut self) {
+        let Ok(queue) = self.shared.store.queue(&self.peer, Direction::Outgoing) else {
+            return;
+        };
+        for job in queue {
+            if job.state == JobState::Paused {
+                continue;
+            }
+            if self.out.contains_key(&job.id) {
+                if self.in_flight.is_none() {
+                    self.start_unit(&job);
+                }
+                continue;
+            }
+            if self.held.contains(&job.id) || self.offered.is_some() {
+                continue;
+            }
+            self.offer(&job).await;
+        }
+    }
+
+    async fn offer(&mut self, job: &Job) {
+        self.offered = Some(job.id);
+        let manifest: Vec<_> = job.entries.iter().map(|e| e.manifest.clone()).collect();
+        tracing::info!(id = %job.id, peer = %self.peer, files = manifest.len(), "offering job");
+        self.send(ControlMessage::JobOffer {
+            job_id: job.id,
+            name: job.name.clone(),
+            destination: job.destination.clone(),
+            total_files: manifest.len() as u32,
+            total_bytes: job.total_bytes,
+            deferred: job.deferred,
+        })
+        .await;
+        for chunk in manifest_chunks(job.id, manifest) {
+            self.send(chunk).await;
+        }
+    }
+
+    fn start_unit(&mut self, job: &Job) {
+        let Some(o) = self.out.get_mut(&job.id) else {
+            return;
+        };
+        let Some(unit) = o.units.pop_front() else {
+            return;
+        };
+        let files: Vec<SourceFile> = unit
+            .files
+            .iter()
+            .filter_map(|i| {
+                let e = job.entries.get(*i as usize)?;
+                Some(SourceFile {
+                    index: *i,
+                    path: e.local_path.clone()?,
+                    size: e.manifest.size,
+                    mtime_unix_ms: e.manifest.mtime_unix_ms,
+                })
+            })
+            .collect();
+        let header = UnitHeader {
+            job_id: job.id,
+            unit: unit.number,
+            kind: unit.kind,
+            first_segment: 0,
+        };
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        self.in_flight = Some(InFlight {
+            job: job.id,
+            unit: unit.number,
+            cancel: Some(cancel_tx),
+            acked: false,
+            finished: false,
+        });
+        if job.state != JobState::InProgress {
+            self.shared.set_job_state(&job.id, JobState::InProgress);
+        }
+        tracing::debug!(id = %job.id, unit = unit.number, files = files.len(), "sending unit");
+        let (s, limits, sent, tx) = (
+            Arc::clone(&self.s),
+            self.limits,
+            Arc::clone(&o.sent),
+            self.internal_tx.clone(),
+        );
+        let (job_id, number) = (job.id, unit.number);
+        tokio::spawn(async move {
+            let result = async {
+                let mut stream = s.open_uni().await?;
+                tokio::select! {
+                    r = send_unit(&mut stream, header, files, limits, &sent) => {
+                        let skipped = r?;
+                        stream
+                            .finish()
+                            .map_err(|e| Error::Transport(e.to_string()))?;
+                        Ok(skipped)
+                    }
+                    _ = cancel_rx => {
+                        let _ = stream.reset(code::BYE);
+                        Err(Error::InvalidState)
+                    }
+                }
+            }
+            .await;
+            let _ = tx.send(Internal::Sent {
+                job: job_id,
+                unit: number,
+                result,
+            });
+        });
+    }
+
+    fn accepted(&mut self, id: JobId, skip: &[u32]) {
+        let Some(job) = self.job(&id) else { return };
+        let manifest: Vec<_> = job.entries.iter().map(|e| e.manifest.clone()).collect();
+        let skip: HashSet<u32> = skip.iter().copied().collect();
+        let units = plan_units(&manifest, &skip, &self.limits, 0);
+        tracing::info!(%id, units = units.len(), skipped = skip.len(), "job accepted");
+        self.out.insert(
+            id,
+            OutJob {
+                next_unit: units.len() as u32,
+                units: units.into(),
+                manifest,
+                attempts: HashMap::new(),
+                skipped: HashMap::new(),
+                failed: HashMap::new(),
+                sent: Arc::new(AtomicU64::new(0)),
+            },
+        );
+        if job.state != JobState::Paused {
+            self.shared.set_job_state(&id, JobState::InProgress);
+        }
+    }
+
+    fn unit_done(&mut self, id: JobId, unit: u32, failed: &[FailedFile]) {
+        if let Some(f) = &mut self.in_flight {
+            if f.job == id && f.unit == unit {
+                f.acked = true;
+                if f.finished {
+                    self.in_flight = None;
+                }
+            }
+        }
+        let limits = self.limits;
+        let Some(o) = self.out.get_mut(&id) else {
+            return;
+        };
+        let mut again = HashSet::new();
+        for f in failed {
+            let n = o.attempts.entry(f.index).or_insert(1);
+            if f.reason == FileFailReason::HashMismatch && *n < MAX_ATTEMPTS {
+                *n += 1;
+                again.insert(f.index);
+            } else {
+                o.failed.insert(f.index, f.reason);
+            }
+        }
+        if !again.is_empty() {
+            let skip: HashSet<u32> = o
+                .manifest
+                .iter()
+                .map(|e| e.index)
+                .filter(|i| !again.contains(i))
+                .collect();
+            let units = plan_units(&o.manifest, &skip, &limits, o.next_unit);
+            o.next_unit += units.len() as u32;
+            o.units.extend(units);
+        }
+    }
+
+    fn sent(
+        &mut self,
+        id: JobId,
+        unit: u32,
+        result: Result<Vec<(u32, SkipReason)>>,
+    ) -> Vec<(u32, SkipReason)> {
+        let mine = self
+            .in_flight
+            .as_ref()
+            .is_some_and(|f| f.job == id && f.unit == unit);
+        if !mine {
+            return Vec::new(); // cancelled meanwhile
+        }
+        match result {
+            Ok(skipped) => {
+                let f = self.in_flight.as_mut().expect("checked");
+                f.finished = true;
+                if f.acked {
+                    self.in_flight = None;
+                }
+                if let Some(o) = self.out.get_mut(&id) {
+                    o.skipped.extend(skipped.iter().copied());
+                }
+                skipped
+            }
+            Err(e) => {
+                tracing::warn!(%id, unit, "sending failed: {e}");
+                self.in_flight = None;
+                Vec::new()
+            }
+        }
+    }
+
+    // -- Incoming ------------------------------------------------------------------------
+
+    async fn offer_complete(&mut self, id: JobId) {
+        let Some(offer) = self.offers.remove(&id) else {
+            return;
+        };
+        if let Err(why) = validate(&offer) {
+            tracing::warn!(%id, peer = %self.peer, "rejecting a malformed offer: {why}");
+            self.send(ControlMessage::JobReject {
+                job_id: id,
+                reason: RejectReason::Other,
+            })
+            .await;
+            return;
+        }
+        if matches!(offer.destination, Destination::Share { .. }) {
+            // Shares come with M4.
+            self.send(ControlMessage::JobReject {
+                job_id: id,
+                reason: RejectReason::Denied,
+            })
+            .await;
+            return;
+        }
+        let existing = self.shared.store.job(&id).ok().flatten();
+        match existing {
+            Some(j) if j.peer != self.peer || j.direction != Direction::Incoming => {
+                self.send(ControlMessage::JobReject {
+                    job_id: id,
+                    reason: RejectReason::Other,
+                })
+                .await;
+            }
+            Some(j) => match j.state {
+                JobState::Cancelled | JobState::Failed | JobState::Expired => {
+                    self.send(ControlMessage::JobCancel { job_id: id }).await;
+                }
+                JobState::Rejected => {
+                    self.send(ControlMessage::JobReject {
+                        job_id: id,
+                        reason: RejectReason::Declined,
+                    })
+                    .await;
+                }
+                JobState::AwaitingAccept => {
+                    self.send(ControlMessage::JobPending {
+                        job_id: id,
+                        reason: PendingReason::AwaitingAccept,
+                    })
+                    .await;
+                }
+                _ => {
+                    let accepted = self.inbound(&id, |i| i.accepted).unwrap_or(false);
+                    if accepted {
+                        self.accept(id).await;
+                    } else {
+                        self.apply_policy(&j, &offer).await;
+                    }
+                }
+            },
+            None => {
+                let job = Job {
+                    id,
+                    peer: self.peer,
+                    direction: Direction::Incoming,
+                    name: offer.name.clone(),
+                    destination: offer.destination.clone(),
+                    deferred: offer.deferred,
+                    entries: offer
+                        .entries
+                        .iter()
+                        .map(|m| JobEntry {
+                            manifest: m.clone(),
+                            local_path: None,
+                        })
+                        .collect(),
+                    storage: SourceStorage::Reference,
+                    total_bytes: offer.total_bytes,
+                    bytes_done: 0,
+                    position: 0,
+                    created_unix: now_unix(),
+                    expires_unix: None,
+                    state: JobState::Waiting,
+                };
+                if let Err(e) = self.shared.store.insert_job(job) {
+                    tracing::warn!(%id, "can't store the incoming job: {e}");
+                    return;
+                }
+                self.shared.inbound.lock().expect("poisoned").insert(
+                    id,
+                    Inbound {
+                        entries: offer.entries.clone(),
+                        ..Inbound::default()
+                    },
+                );
+                let Some(job) = self.job(&id) else { return };
+                self.shared.emit(NodeEvent::JobAdded {
+                    job: JobView::from(&job),
+                });
+                self.apply_policy(&job, &offer).await;
+            }
+        }
+    }
+
+    async fn apply_policy(&mut self, job: &Job, offer: &Offer) {
+        let policy = self
+            .shared
+            .store
+            .device(&self.peer)
+            .ok()
+            .flatten()
+            .and_then(|d| d.accept_override)
+            .unwrap_or_else(|| {
+                self.shared
+                    .recv_cfg
+                    .lock()
+                    .expect("poisoned")
+                    .accept
+                    .policy_for(&self.peer)
+            });
+        match policy {
+            AcceptPolicy::AutoAccept => self.accept(job.id).await,
+            AcceptPolicy::Ask => {
+                self.shared.set_job_state(&job.id, JobState::AwaitingAccept);
+                self.send(ControlMessage::JobPending {
+                    job_id: job.id,
+                    reason: PendingReason::AwaitingAccept,
+                })
+                .await;
+                self.shared.emit(NodeEvent::IncomingRequest {
+                    id: job.id,
+                    from: self.peer,
+                    name: offer.name.clone(),
+                    files: offer
+                        .entries
+                        .iter()
+                        .filter(|e| e.kind == EntryKind::File)
+                        .count() as u32,
+                    bytes: offer.total_bytes,
+                    destination: offer.destination.clone(),
+                });
+            }
+        }
+    }
+
+    fn inbound<R>(&self, id: &JobId, f: impl FnOnce(&mut Inbound) -> R) -> Option<R> {
+        self.shared
+            .inbound
+            .lock()
+            .expect("poisoned")
+            .get_mut(id)
+            .map(f)
+    }
+
+    /// Chooses the folder, creates the job's folders and sends `JobAccept`.
+    async fn accept(&mut self, id: JobId) {
+        let Some(job) = self.job(&id) else { return };
+        let cfg = self.shared.recv_cfg.lock().expect("poisoned").clone();
+        let prepared = self.inbound(&id, |i| prepare(i, &job, &cfg)).transpose();
+        let (root, settled, finished) = match prepared {
+            Ok(Some(x)) => x,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(%id, "can't prepare the destination: {e}");
+                self.shared.emit(NodeEvent::Error {
+                    message: format!("Can't receive “{}”: {e}", job.name),
+                });
+                self.send(ControlMessage::JobReject {
+                    job_id: id,
+                    reason: RejectReason::Other,
+                })
+                .await;
+                self.shared.set_job_state(&id, JobState::Failed);
+                return;
+            }
+        };
+        let files: HashMap<u32, TargetFile> = job
+            .entries
+            .iter()
+            .filter(|e| e.manifest.kind == EntryKind::File)
+            .filter_map(|e| {
+                Some((
+                    e.manifest.index,
+                    TargetFile {
+                        path: target_path(&root, &e.manifest.path)?,
+                        size: e.manifest.size,
+                        mtime_unix_ms: e.manifest.mtime_unix_ms,
+                        executable: e.manifest.executable,
+                    },
+                ))
+            })
+            .collect();
+        let _ = self.shared.store.update_job(&id, &mut |j| {
+            for e in &mut j.entries {
+                if e.local_path.is_none() {
+                    e.local_path = target_path(&root, &e.manifest.path);
+                }
+            }
+        });
+        self.plans.lock().expect("poisoned").insert(
+            id,
+            Arc::new(ReceivePlan {
+                job_id: id,
+                files,
+                written: AtomicU64::new(finished),
+            }),
+        );
+        let mut skip: Vec<u32> = settled.into_iter().collect();
+        skip.sort_unstable();
+        self.send(ControlMessage::JobAccept {
+            job_id: id,
+            skip,
+            resume: None,
+        })
+        .await;
+        if job.state != JobState::Paused {
+            self.shared.set_job_state(&id, JobState::InProgress);
+        }
+        self.check_done(id).await;
+    }
+
+    fn on_stream(&mut self, mut stream: RecvStream) {
+        self.receiving.retain(|r| !r.abort.is_finished());
+        let job = Arc::new(OnceLock::new());
+        let (plans, limits, tx, seen) = (
+            Arc::clone(&self.plans),
+            self.limits,
+            self.internal_tx.clone(),
+            Arc::clone(&job),
+        );
+        let handle = tokio::spawn(async move {
+            let result = async {
+                let header = read_unit_header(&mut stream).await?;
+                let _ = seen.set(header.job_id);
+                let plan = plans
+                    .lock()
+                    .expect("poisoned")
+                    .get(&header.job_id)
+                    .cloned()
+                    .ok_or(Error::NotFound)?;
+                receive_unit(&mut stream, header, plan, limits).await
+            }
+            .await;
+            let _ = tx.send(Internal::Received {
+                job: seen.get().copied(),
+                result,
+            });
+        });
+        self.receiving.push(Receiving {
+            job,
+            abort: handle.abort_handle(),
+        });
+    }
+
+    async fn received(&mut self, job: Option<JobId>, result: Result<UnitOutcome>) {
+        let Some(id) = job else {
+            if let Err(e) = result {
+                tracing::debug!(peer = %self.peer, "unit stream failed before its header: {e}");
+            }
+            return;
+        };
+        let out = match result {
+            Ok(out) => out,
+            Err(Error::NotFound) => {
+                // Not accepted, or cancelled meanwhile.
+                tracing::debug!(%id, "unit for a job that isn't receiving");
+                return;
+            }
+            Err(e @ Error::Protocol(_)) => {
+                tracing::warn!(%id, peer = %self.peer, "bad unit stream: {e}");
+                self.s.close(code::PROTOCOL, "bad unit stream");
+                return;
+            }
+            Err(e) => {
+                tracing::debug!(%id, "unit stream ended: {e}");
+                return;
+            }
+        };
+        let mut failed = out.failed.clone();
+        self.inbound(&id, |i| {
+            for (index, path) in &out.ok {
+                i.done.insert(*index, path.clone());
+            }
+            for (index, why) in &out.skipped {
+                i.skipped.insert(*index, *why);
+            }
+            for f in &mut failed {
+                let n = i.attempts.entry(f.index).or_insert(0);
+                *n += 1;
+                if f.reason != FileFailReason::HashMismatch || *n >= MAX_ATTEMPTS {
+                    i.failed.insert(f.index, f.reason);
+                }
+            }
+        });
+        tracing::debug!(%id, unit = out.unit, ok = out.ok.len(), failed = failed.len(), "unit received");
+        self.send(ControlMessage::UnitDone {
+            job_id: id,
+            unit: out.unit,
+            files_ok: out.ok.iter().map(|(i, _)| *i).collect(),
+            files_failed: failed,
+        })
+        .await;
+        self.check_done(id).await;
+    }
+
+    async fn check_done(&mut self, id: JobId) {
+        let Some((true, errors, bytes)) = self.inbound(&id, |i| {
+            (
+                i.accepted && i.all_settled(),
+                i.with_errors(),
+                i.finished_bytes(),
+            )
+        }) else {
+            return;
+        };
+        self.plans.lock().expect("poisoned").remove(&id);
+        self.reported.remove(&id);
+        self.speeds.remove(&id);
+        let _ = self.shared.store.set_progress(&id, bytes);
+        self.send(ControlMessage::JobDone { job_id: id }).await;
+        let state = if errors {
+            JobState::CompletedWithErrors
+        } else {
+            JobState::Completed
+        };
+        tracing::info!(%id, ?state, "job received");
+        self.shared.set_job_state(&id, state);
+    }
+
+    // -- Both ----------------------------------------------------------------------------
+
+    async fn on_control(&mut self, m: ControlMessage) -> Result<()> {
+        match m {
+            // Receiver side.
+            ControlMessage::JobOffer {
+                job_id,
+                name,
+                destination,
+                total_files,
+                total_bytes,
+                deferred,
+            } => {
+                if total_files > MAX_MANIFEST_ENTRIES {
+                    return Err(Error::Protocol("manifest too long".into()));
+                }
+                self.offers.insert(
+                    job_id,
+                    Offer {
+                        name,
+                        destination,
+                        total_files,
+                        total_bytes,
+                        deferred,
+                        entries: Vec::new(),
+                    },
+                );
+            }
+            ControlMessage::ManifestChunk {
+                job_id,
+                entries,
+                last,
+            } => {
+                let Some(o) = self.offers.get_mut(&job_id) else {
+                    return Err(Error::Protocol("manifest without an offer".into()));
+                };
+                if o.entries.len() + entries.len() > o.total_files as usize {
+                    return Err(Error::Protocol("manifest longer than announced".into()));
+                }
+                o.entries.extend(entries);
+                if last {
+                    self.offer_complete(job_id).await;
+                }
+            }
+            ControlMessage::FileSkipped {
+                job_id,
+                file_index,
+                reason,
+            } => {
+                if self
+                    .inbound(&job_id, |i| {
+                        i.skipped.entry(file_index).or_insert(reason);
+                    })
+                    .is_some()
+                {
+                    self.check_done(job_id).await;
+                }
+            }
+
+            // Sender side.
+            ControlMessage::JobAccept { job_id, skip, .. } => {
+                if self.offered == Some(job_id) {
+                    self.offered = None;
+                }
+                self.held.remove(&job_id);
+                if !self.out.contains_key(&job_id) && self.job(&job_id).is_some() {
+                    self.accepted(job_id, &skip);
+                }
+                self.pump().await;
+            }
+            ControlMessage::JobPending { job_id, reason } => {
+                if self.offered == Some(job_id) {
+                    self.offered = None;
+                }
+                if self.job(&job_id).is_some() {
+                    self.held.insert(job_id);
+                    let state = match reason {
+                        PendingReason::AwaitingAccept => JobState::AwaitingAccept,
+                        PendingReason::AwaitingConflictDecision => {
+                            JobState::AwaitingConflictDecision
+                        }
+                        PendingReason::LowSpace { free, needed } => {
+                            self.shared.emit(NodeEvent::LowSpace {
+                                id: job_id,
+                                free,
+                                needed,
+                            });
+                            JobState::LowSpace
+                        }
+                    };
+                    self.shared.set_job_state(&job_id, state);
+                }
+                self.pump().await;
+            }
+            ControlMessage::JobReject { job_id, reason } => {
+                if self.offered == Some(job_id) {
+                    self.offered = None;
+                }
+                self.held.remove(&job_id);
+                self.out.remove(&job_id);
+                if let Some(job) = self.job(&job_id) {
+                    if job.direction == Direction::Outgoing {
+                        tracing::info!(id = %job_id, ?reason, "job rejected");
+                        let state = if reason == RejectReason::NoAnswer {
+                            JobState::NoAnswer
+                        } else {
+                            JobState::Rejected
+                        };
+                        self.shared.set_job_state(&job_id, state);
+                    }
+                }
+                self.pump().await;
+            }
+            ControlMessage::UnitDone {
+                job_id,
+                unit,
+                files_failed,
+                ..
+            } => {
+                self.unit_done(job_id, unit, &files_failed);
+                self.pump().await;
+            }
+            ControlMessage::JobDone { job_id } => {
+                if let Some(o) = self.out.remove(&job_id) {
+                    let errors = !o.failed.is_empty() || !o.skipped.is_empty();
+                    if let Some(job) = self.job(&job_id) {
+                        let _ = self.shared.store.set_progress(&job_id, job.total_bytes);
+                        self.shared.emit(NodeEvent::JobProgress {
+                            id: job_id,
+                            bytes_done: job.total_bytes,
+                            bytes_total: job.total_bytes,
+                            speed_bps: 0,
+                        });
+                        drop_cache(&job);
+                    }
+                    let state = if errors {
+                        JobState::CompletedWithErrors
+                    } else {
+                        JobState::Completed
+                    };
+                    tracing::info!(id = %job_id, ?state, "job delivered");
+                    self.shared.set_job_state(&job_id, state);
+                    self.speeds.remove(&job_id);
+                }
+                self.pump().await;
+            }
+            ControlMessage::Progress {
+                job_id,
+                bytes_written,
+            } => {
+                if let Some(job) = self.job(&job_id) {
+                    if job.direction == Direction::Outgoing {
+                        let bytes = bytes_written.min(job.total_bytes);
+                        let _ = self.shared.store.set_progress(&job_id, bytes);
+                        let speed_bps = self.speed(job_id, bytes);
+                        self.shared.emit(NodeEvent::JobProgress {
+                            id: job_id,
+                            bytes_done: bytes,
+                            bytes_total: job.total_bytes,
+                            speed_bps,
+                        });
+                    }
+                }
+            }
+
+            // Either side.
+            ControlMessage::JobPause { job_id } => {
+                if self.job(&job_id).is_some_and(|j| j.state.is_active()) {
+                    self.shared.set_job_state(&job_id, JobState::Paused);
+                }
+            }
+            ControlMessage::JobResume { job_id } => {
+                if let Some(j) = self.job(&job_id).filter(|j| j.state == JobState::Paused) {
+                    let running = self.out.contains_key(&j.id)
+                        || self.plans.lock().expect("poisoned").contains_key(&j.id);
+                    let state = if running {
+                        JobState::InProgress
+                    } else {
+                        JobState::Waiting
+                    };
+                    self.shared.set_job_state(&job_id, state);
+                    self.pump().await;
+                }
+            }
+            ControlMessage::JobCancel { job_id } => {
+                if self.job(&job_id).is_some_and(|j| j.state.is_active()) {
+                    self.cancel_local(job_id);
+                    self.shared.set_job_state(&job_id, JobState::Cancelled);
+                    if let Some(job) = self.job(&job_id) {
+                        drop_cache(&job);
+                    }
+                }
+                self.pump().await;
+            }
+
+            // Not part of M3a: conflicts (M4) and per-segment re-sends (M3b).
+            other => {
+                tracing::debug!(peer = %self.peer, "control message not handled yet: {other:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Stops whatever runs for the job on this side.
+    fn cancel_local(&mut self, id: JobId) {
+        if self.offered == Some(id) {
+            self.offered = None;
+        }
+        self.held.remove(&id);
+        self.out.remove(&id);
+        if self.in_flight.as_ref().is_some_and(|f| f.job == id) {
+            if let Some(f) = self.in_flight.take() {
+                if let Some(c) = f.cancel {
+                    let _ = c.send(());
+                }
+            }
+        }
+        self.plans.lock().expect("poisoned").remove(&id);
+        for r in &self.receiving {
+            if r.job.get() == Some(&id) {
+                r.abort.abort();
+            }
+        }
+        self.shared.inbound.lock().expect("poisoned").remove(&id);
+        self.reported.remove(&id);
+        self.speeds.remove(&id);
+    }
+
+    async fn on_cmd(&mut self, c: LinkCmd) {
+        match c {
+            LinkCmd::Kick => self.pump().await,
+            LinkCmd::Action(id, action) => match action {
+                JobAction::Pause => self.send(ControlMessage::JobPause { job_id: id }).await,
+                JobAction::Resume => {
+                    self.send(ControlMessage::JobResume { job_id: id }).await;
+                    let running = self.out.contains_key(&id)
+                        || self.plans.lock().expect("poisoned").contains_key(&id);
+                    if running {
+                        self.shared.set_job_state(&id, JobState::InProgress);
+                    }
+                    self.pump().await;
+                }
+                JobAction::Cancel => {
+                    self.cancel_local(id);
+                    self.send(ControlMessage::JobCancel { job_id: id }).await;
+                    self.pump().await;
+                }
+                _ => self.pump().await,
+            },
+            LinkCmd::Answer(id, accept) => {
+                let waiting = self
+                    .job(&id)
+                    .is_some_and(|j| j.state == JobState::AwaitingAccept);
+                if !waiting {
+                    return;
+                }
+                self.shared.emit(NodeEvent::DecisionMade { id });
+                if accept {
+                    self.accept(id).await;
+                } else {
+                    self.send(ControlMessage::JobReject {
+                        job_id: id,
+                        reason: RejectReason::Declined,
+                    })
+                    .await;
+                    self.shared.inbound.lock().expect("poisoned").remove(&id);
+                    self.shared.set_job_state(&id, JobState::Rejected);
+                }
+            }
+        }
+    }
+
+    async fn on_internal(&mut self, i: Internal) {
+        match i {
+            Internal::Sent { job, unit, result } => {
+                for (index, reason) in self.sent(job, unit, result) {
+                    self.send(ControlMessage::FileSkipped {
+                        job_id: job,
+                        file_index: index,
+                        reason,
+                    })
+                    .await;
+                }
+                self.pump().await;
+            }
+            Internal::Received { job, result } => self.received(job, result).await,
+        }
+    }
+
+    /// Receiver: `Progress` to the sender and `JobProgress` to the UI for every job
+    /// whose byte count moved.
+    async fn report_progress(&mut self) {
+        let plans: Vec<_> = self
+            .plans
+            .lock()
+            .expect("poisoned")
+            .iter()
+            .map(|(id, p)| (*id, p.written.load(Ordering::Relaxed)))
+            .collect();
+        for (id, written) in plans {
+            if self.reported.get(&id) == Some(&written) {
+                continue;
+            }
+            self.reported.insert(id, written);
+            let Some(job) = self.job(&id) else { continue };
+            let bytes = written.min(job.total_bytes);
+            let _ = self.shared.store.set_progress(&id, bytes);
+            let speed_bps = self.speed(id, bytes);
+            self.shared.emit(NodeEvent::JobProgress {
+                id,
+                bytes_done: bytes,
+                bytes_total: job.total_bytes,
+                speed_bps,
+            });
+            self.send(ControlMessage::Progress {
+                job_id: id,
+                bytes_written: bytes,
+            })
+            .await;
+        }
+    }
+
+    /// Bytes per second, smoothed over the last updates.
+    fn speed(&mut self, id: JobId, bytes: u64) -> u64 {
+        let now = Instant::now();
+        let s = self.speeds.entry(id).or_insert(Speed {
+            bytes,
+            at: now,
+            bps: 0,
+        });
+        let dt = now.duration_since(s.at).as_secs_f64();
+        if dt >= 0.2 {
+            let current = bytes.saturating_sub(s.bytes) as f64 / dt;
+            s.bps = if s.bps == 0 {
+                current as u64
+            } else {
+                (0.7 * s.bps as f64 + 0.3 * current) as u64
+            };
+            s.bytes = bytes;
+            s.at = now;
+        }
+        s.bps
+    }
+
+    /// The session ended: running jobs wait for the device to come back.
+    fn on_exit(&mut self) {
+        if let Some(f) = self.in_flight.take() {
+            if let Some(c) = f.cancel {
+                let _ = c.send(());
+            }
+        }
+        for r in &self.receiving {
+            r.abort.abort();
+        }
+        let ours = {
+            let mut links = self.shared.links.lock().expect("poisoned");
+            let ours = links
+                .get(&self.peer)
+                .is_some_and(|(sid, _)| *sid == self.s.stable_id());
+            if ours {
+                links.remove(&self.peer);
+            }
+            ours
+        };
+        if !ours {
+            return; // a newer session took over these jobs
+        }
+        let jobs = self.shared.store.jobs().unwrap_or_default();
+        for j in jobs.iter().filter(|j| j.peer == self.peer) {
+            if matches!(j.state, JobState::InProgress | JobState::AwaitingAccept) {
+                self.shared.set_job_state(&j.id, JobState::Waiting);
+            }
+        }
+    }
+}
+
+/// Checks an offer before anything is created for it.
+fn validate(o: &Offer) -> std::result::Result<(), &'static str> {
+    if o.entries.len() != o.total_files as usize {
+        return Err("manifest length differs from the offer");
+    }
+    let mut total = 0u64;
+    for (i, e) in o.entries.iter().enumerate() {
+        if e.index as usize != i {
+            return Err("manifest indices are not dense");
+        }
+        if check_path_len(&e.path).is_err() || sanitize_file_name(&e.path).is_none() {
+            return Err("bad path");
+        }
+        if e.kind == EntryKind::Symlink {
+            return Err("symlinks are never sent");
+        }
+        total = total.saturating_add(e.size);
+    }
+    if total != o.total_bytes {
+        return Err("sizes don't add up");
+    }
+    Ok(())
+}
+
+/// The safe target of a manifest path under `root`.
+fn target_path(root: &Path, rel: &str) -> Option<PathBuf> {
+    sanitize_file_name(rel).map(|parts| parts.iter().fold(root.to_owned(), |p, c| p.join(c)))
+}
+
+/// Chooses (once) the job's root folder and creates its folders. Returns the root, the
+/// files that need no more data, and the bytes already received.
+fn prepare(
+    i: &mut Inbound,
+    job: &Job,
+    cfg: &ReceiveConfig,
+) -> Result<(PathBuf, HashSet<u32>, u64)> {
+    let root = match &i.root {
+        Some(r) => r.clone(),
+        None => {
+            let base = if job.deferred {
+                cfg.deferred_inbox_dir
+                    .clone()
+                    .unwrap_or(cfg.inbox_dir.clone())
+            } else {
+                cfg.inbox_dir.clone()
+            };
+            std::fs::create_dir_all(&base)?;
+            let tops: HashSet<String> = i
+                .entries
+                .iter()
+                .filter_map(|e| sanitize_file_name(&e.path).and_then(|p| p.into_iter().next()))
+                .collect();
+            let root = if cfg.job_subfolder && tops.len() > 1 {
+                let name = sanitize_file_name(&job.name)
+                    .map_or_else(|| "LocalDrop".to_owned(), |p| p.join(" "));
+                new_folder(&base.join(name))?
+            } else {
+                base
+            };
+            i.root = Some(root.clone());
+            root
+        }
+    };
+    for e in i.entries.iter().filter(|e| e.kind == EntryKind::Dir) {
+        if let Some(dir) = target_path(&root, &e.path) {
+            if let Err(err) = std::fs::create_dir_all(&dir) {
+                tracing::debug!(dir = %dir.display(), "can't create the folder: {err}");
+            }
+        }
+    }
+    i.accepted = true;
+    Ok((root, i.settled(), i.finished_bytes()))
+}
+
+/// Creates `path`, or `path (n)` if it exists.
+fn new_folder(path: &Path) -> Result<PathBuf> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for n in 0..10_000u32 {
+        let p = if n == 0 {
+            path.to_owned()
+        } else {
+            path.with_file_name(format!("{name} ({n})"))
+        };
+        match std::fs::create_dir(&p) {
+            Ok(()) => return Ok(p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(Error::InvalidState)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::connections::tests::{next, node, port};
+    use crate::manifest;
+
+    /// Two connected nodes; B receives into a temporary inbox.
+    async fn pair() -> (
+        Arc<Shared>,
+        mpsc::UnboundedReceiver<NodeEvent>,
+        Arc<Shared>,
+        mpsc::UnboundedReceiver<NodeEvent>,
+        PathBuf,
+    ) {
+        let (a, mut ea) = node("pw", "Laptop");
+        let (b, eb) = node("pw", "Desk PC");
+        let root = manifest::tests::tempdir();
+        b.recv_cfg.lock().unwrap().inbox_dir = root.join("inbox");
+        a.start().await;
+        b.start().await;
+        a.connect_address(&format!("127.0.0.1:{}", port(&b)))
+            .await
+            .unwrap();
+        next(&mut ea, |e| matches!(e, NodeEvent::PeerOnline { .. })).await;
+        (a, ea, b, eb, root)
+    }
+
+    /// Queues `sources` from `from` to `to`, like `Node::send`.
+    fn send(from: &Arc<Shared>, to: DeviceId, sources: &[PathBuf]) -> JobId {
+        let scanned = manifest::scan(sources).unwrap();
+        let id = JobId::random();
+        from.store
+            .insert_job(Job {
+                id,
+                peer: to,
+                direction: Direction::Outgoing,
+                name: scanned.name,
+                destination: Destination::Inbox,
+                deferred: false,
+                entries: scanned.entries,
+                storage: SourceStorage::Reference,
+                total_bytes: scanned.total_bytes,
+                bytes_done: 0,
+                position: 0,
+                created_unix: 0,
+                expires_unix: None,
+                state: JobState::Waiting,
+            })
+            .unwrap();
+        from.link_cmd(&to, LinkCmd::Kick);
+        id
+    }
+
+    async fn finished(rx: &mut mpsc::UnboundedReceiver<NodeEvent>, job: JobId) -> JobState {
+        let e = next(rx, |e| {
+            matches!(e, NodeEvent::JobStateChanged { id, state } if *id == job && state.is_finished())
+        })
+        .await;
+        let NodeEvent::JobStateChanged { state, .. } = e else {
+            unreachable!()
+        };
+        state
+    }
+
+    fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+            for e in fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                let rel = p
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if p.is_dir() {
+                    out.push((format!("{rel}/"), vec![]));
+                    walk(base, &p, out);
+                } else {
+                    out.push((rel, fs::read(&p).unwrap()));
+                }
+            }
+        }
+        walk(dir, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_arrives_intact_in_the_inbox() {
+        let (a, mut ea, b, mut eb, root) = pair().await;
+        let src = root.join("src");
+        fs::create_dir_all(src.join("Photos/day 1")).unwrap();
+        fs::create_dir_all(src.join("Photos/empty")).unwrap();
+        fs::write(src.join("Photos/day 1/a.jpg"), b"aaaa").unwrap();
+        fs::write(src.join("Photos/zero"), b"").unwrap();
+        let big: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
+        fs::write(src.join("Photos/big.bin"), &big).unwrap();
+        for i in 0..120 {
+            fs::write(src.join(format!("Photos/day 1/s{i:03}.txt")), i.to_string()).unwrap();
+        }
+        fs::write(src.join("notes.txt"), b"two items: own subfolder").unwrap();
+
+        let id = send(
+            &a,
+            b.device_id,
+            &[src.join("Photos"), src.join("notes.txt")],
+        );
+        assert_eq!(finished(&mut ea, id).await, JobState::Completed);
+        assert_eq!(finished(&mut eb, id).await, JobState::Completed);
+
+        let landed = root.join("inbox").join("Photos and 1 more");
+        assert_eq!(tree(&landed), tree(&src));
+        let incoming = b.store.job(&id).unwrap().unwrap();
+        assert_eq!(incoming.direction, Direction::Incoming);
+        assert_eq!(incoming.bytes_done, incoming.total_bytes);
+        let outgoing = a.store.job(&id).unwrap().unwrap();
+        assert_eq!(outgoing.bytes_done, outgoing.total_bytes);
+        a.stop().await;
+        b.stop().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ask_policy_waits_for_the_user() {
+        let (a, mut ea, b, mut eb, root) = pair().await;
+        b.recv_cfg.lock().unwrap().accept.default = AcceptPolicy::Ask;
+        fs::write(root.join("one.txt"), b"1").unwrap();
+        fs::write(root.join("two.txt"), b"2").unwrap();
+
+        let first = send(&a, b.device_id, &[root.join("one.txt")]);
+        next(
+            &mut eb,
+            |e| matches!(e, NodeEvent::IncomingRequest { id, files: 1, .. } if *id == first),
+        )
+        .await;
+        next(&mut ea, |e| {
+            matches!(e, NodeEvent::JobStateChanged { id, state: JobState::AwaitingAccept } if *id == first)
+        })
+        .await;
+        // The held job doesn't block the queue.
+        let second = send(&a, b.device_id, &[root.join("two.txt")]);
+        next(
+            &mut eb,
+            |e| matches!(e, NodeEvent::IncomingRequest { id, .. } if *id == second),
+        )
+        .await;
+
+        b.link_cmd(&a.device_id, LinkCmd::Answer(second, false));
+        assert_eq!(finished(&mut ea, second).await, JobState::Rejected);
+        b.link_cmd(&a.device_id, LinkCmd::Answer(first, true));
+        assert_eq!(finished(&mut ea, first).await, JobState::Completed);
+        assert_eq!(fs::read(root.join("inbox/one.txt")).unwrap(), b"1");
+        assert!(!root.join("inbox/two.txt").exists());
+        a.stop().await;
+        b.stop().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancel_from_the_receiver_stops_the_sender() {
+        let (a, mut ea, b, mut eb, root) = pair().await;
+        b.recv_cfg.lock().unwrap().accept.default = AcceptPolicy::Ask;
+        fs::write(root.join("f.txt"), b"x").unwrap();
+        let id = send(&a, b.device_id, &[root.join("f.txt")]);
+        next(&mut eb, |e| matches!(e, NodeEvent::IncomingRequest { .. })).await;
+        b.store.set_state(&id, JobState::Cancelled).unwrap();
+        b.link_cmd(&a.device_id, LinkCmd::Action(id, JobAction::Cancel));
+        assert_eq!(finished(&mut ea, id).await, JobState::Cancelled);
+        a.stop().await;
+        b.stop().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+}

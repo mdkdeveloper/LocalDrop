@@ -111,6 +111,15 @@ impl Jobs for MemoryStore {
         self.with_job(id, |j| j.bytes_done = bytes_done)
     }
 
+    fn update_job(&self, id: &JobId, f: &mut dyn FnMut(&mut Job)) -> Result<()> {
+        self.with_job(id, |j| {
+            let (position, created) = (j.position, j.created_unix);
+            f(j);
+            // Queue order is the store's business.
+            (j.position, j.created_unix) = (position, created);
+        })
+    }
+
     fn move_to_top(&self, id: &JobId) -> Result<()> {
         let mut jobs = self.jobs.lock().expect("poisoned");
         let (peer, direction) = {
@@ -238,8 +247,16 @@ mod tests {
 
         store.set_state(&j.id, JobState::Cancelled).unwrap();
         store.set_progress(&j.id, 42).unwrap();
+        store
+            .update_job(&j.id, &mut |j| {
+                j.name = "renamed".into();
+                j.position = 0;
+            })
+            .unwrap();
         let stored = store.job(&j.id).unwrap().unwrap();
         assert_eq!((stored.state, stored.bytes_done), (JobState::Cancelled, 42));
+        assert_eq!(stored.name, "renamed");
+        assert_ne!(stored.position, 0);
 
         store.remove_job(&j.id).unwrap();
         assert!(store.job(&j.id).unwrap().is_none());

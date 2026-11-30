@@ -356,6 +356,10 @@ pub struct SegmentTrailer {
     pub segment: u64,
     /// BLAKE3 of this segment's bytes.
     pub blake3: [u8; 32],
+    /// The sender gave up on this file during the segment (it changed or could not be
+    /// read any more; the rest of the segment was padded). The entry ends here: no
+    /// further segments and no [`EntryTrailer`] follow, and the receiver drops the file.
+    pub skip: Option<SkipReason>,
 }
 
 /// Ends one file inside a unit stream.

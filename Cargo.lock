@@ -1065,11 +1065,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "localdrop-engine"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "localdrop-core",
+ "localdrop-protocol",
+ "serde",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "localdrop-node"
 version = "0.1.0"
 dependencies = [
  "localdrop-core",
  "localdrop-discovery",
+ "localdrop-engine",
  "localdrop-protocol",
  "localdrop-store",
  "localdrop-transport",

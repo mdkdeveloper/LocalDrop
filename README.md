@@ -17,9 +17,10 @@ Linux and macOS — with no cloud, no account, and no strangers.
   (delete to trash or permanently, conflict handling, backups of replaced files).
 - **Queue with progress** per device; cancel any job.
 
-> **Status:** discovery works. Devices of a group find each other on trusted networks
-> (mDNS + UDP broadcast); connections and transfers come next (M2, M3). The Flutter app
-> runs on a fake node until then. See [docs/roadmap.md](docs/roadmap.md).
+> **Status:** devices of a group find each other on trusted networks (mDNS + UDP
+> broadcast), connect over authenticated QUIC and send files and folders to each other's
+> inbox (M3a). Resume after a crash, the persistent queue and the queue screens come next
+> (M3b, M3c). See [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 
@@ -47,10 +48,11 @@ crates/
   localdrop-discovery   encrypted announcements, mDNS + UDP broadcast backends
   localdrop-protocol    control messages, framing, file-name sanitizing
   localdrop-transport   QUIC transport + membership handshake
-  localdrop-store       known devices (pinned keys) and the outbox
-  localdrop-node        high-level API used by all front-ends
+  localdrop-store       known devices (pinned keys) and the job queues
+  localdrop-engine      unit planning, streaming send/receive pipelines
+  localdrop-node        high-level API used by all front-ends; pair queues per device
   localdrop-cli         `localdrop` command-line tool
-  (planned) localdrop-engine, localdrop-fs   transfer engine; shares, permissions, backups
+  (planned) localdrop-fs   shares, permissions, conflicts, backups
 app/                    Flutter app (runs on a fake node until the Rust bridge, M2)
 docs/                   design documentation
 ```
@@ -72,6 +74,8 @@ localdrop init --group home --password "at-least-ten-chars"   # on both; trusts 
 localdrop run                                                  # prints devices as they connect
 localdrop peers                                                # or: list members for 7 s
 localdrop ping "Desk PC"                                       # round trip over the QUIC connection
+localdrop run --inbox ~/Incoming                               # receive (default Downloads/LocalDrop)
+localdrop send "Desk PC" photos/ notes.txt                     # send files and folders, with progress
 localdrop connect 192.168.1.42:51234                           # when discovery can't find it
 localdrop networks                                             # what is trusted and used
 ```

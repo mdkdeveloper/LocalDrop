@@ -1,0 +1,604 @@
+//! Receiving one unit (`docs/receiving.md`).
+//!
+//! The async side parses the stream and hands chunks to a writer on the blocking pool
+//! through a bounded channel (backpressure). The writer creates `.<name>.ldpart` next to
+//! each target, hashes while writing, checks every segment and the content hash, and at
+//! the end of the unit flushes all verified files and renames them into place. A file
+//! appears under its real name only when it is complete, verified and on disk.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
+
+use localdrop_core::{Error, JobId, Result};
+use localdrop_protocol::{
+    EntryHeader, EntryTrailer, FailedFile, FileFailReason, SegmentTrailer, SkipReason, UnitHeader,
+    content_hash,
+};
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::sync::mpsc;
+
+use crate::Limits;
+use crate::frame::{expect_frame, io_err, read_frame};
+
+/// Where one incoming file goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetFile {
+    /// Final path (sanitized, inside the destination). If something exists there when
+    /// the unit finishes, the file is kept as `name (n).ext` instead.
+    pub path: PathBuf,
+    /// Size from the manifest.
+    pub size: u64,
+    /// Modification time to set (Unix ms).
+    pub mtime_unix_ms: i64,
+    /// Set the executable bit (Unix).
+    pub executable: bool,
+}
+
+/// What the receiver accepted for a job.
+#[derive(Debug)]
+pub struct ReceivePlan {
+    /// The job.
+    pub job_id: JobId,
+    /// Files that may arrive, by manifest index.
+    pub files: HashMap<u32, TargetFile>,
+    /// File bytes received so far (progress); grows while units arrive.
+    pub written: AtomicU64,
+}
+
+/// The result of one unit, reported in `UnitDone`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitOutcome {
+    /// Unit number.
+    pub unit: u32,
+    /// Files finalized, with the path they got.
+    pub ok: Vec<(u32, PathBuf)>,
+    /// Files that failed on this side.
+    pub failed: Vec<FailedFile>,
+    /// Files the sender abandoned mid-way (`SegmentTrailer::skip`).
+    pub skipped: Vec<(u32, SkipReason)>,
+}
+
+/// Reads the first frame of a unit data stream.
+pub async fn read_unit_header<R: AsyncRead + Unpin>(r: &mut R) -> Result<UnitHeader> {
+    expect_frame(r).await
+}
+
+enum Cmd {
+    Begin(EntryHeader),
+    Data(Vec<u8>),
+    SegEnd(SegmentTrailer),
+    EntryEnd(EntryTrailer),
+    Finish,
+}
+
+/// Receives the rest of a unit stream whose `header` was read already.
+///
+/// On an error (stream broken, protocol violation) all temporary files of the unit are
+/// deleted; files finalized by earlier units are not touched.
+pub async fn receive_unit<R>(
+    r: &mut R,
+    header: UnitHeader,
+    plan: Arc<ReceivePlan>,
+    limits: Limits,
+) -> Result<UnitOutcome>
+where
+    R: AsyncRead + Unpin,
+{
+    if header.job_id != plan.job_id {
+        return Err(Error::Protocol("unit of another job".into()));
+    }
+    if header.first_segment != 0 {
+        return Err(Error::NotImplemented("resuming inside a file (M3b)"));
+    }
+    let (tx, rx) = mpsc::channel(limits.chunks_in_flight.max(1));
+    let writer_plan = Arc::clone(&plan);
+    let writer = tokio::task::spawn_blocking(move || Writer::new(writer_plan, header.unit).run(rx));
+    let parsed = parse(r, &plan, &limits, &tx).await;
+    if parsed.is_ok() {
+        let _ = tx.send(Cmd::Finish).await;
+    }
+    drop(tx);
+    let outcome = writer
+        .await
+        .map_err(|e| Error::Io(std::io::Error::other(e)))?;
+    parsed?;
+    outcome.ok_or_else(|| Error::Io(std::io::Error::other("writer stopped")))
+}
+
+async fn parse<R: AsyncRead + Unpin>(
+    r: &mut R,
+    plan: &ReceivePlan,
+    limits: &Limits,
+    tx: &mpsc::Sender<Cmd>,
+) -> Result<()> {
+    let send = |c| async { tx.send(c).await.map_err(|_| Error::InvalidState) };
+    let seg_len = limits.segment_len.max(1);
+    let mut last_index: Option<u32> = None;
+    while let Some(entry) = read_frame::<EntryHeader, _>(r).await? {
+        let Some(target) = plan.files.get(&entry.index) else {
+            return Err(Error::Protocol(format!(
+                "file {} not expected",
+                entry.index
+            )));
+        };
+        if last_index.is_some_and(|l| entry.index <= l) {
+            return Err(Error::Protocol("entries out of order".into()));
+        }
+        last_index = Some(entry.index);
+        if entry.offset != 0 || entry.len != target.size {
+            return Err(Error::Protocol(
+                "entry length does not match the manifest".into(),
+            ));
+        }
+        send(Cmd::Begin(entry)).await?;
+        let mut remaining = entry.len;
+        let mut segment = 0u64;
+        loop {
+            let seg_bytes = remaining.min(seg_len);
+            let mut left = seg_bytes;
+            while left > 0 {
+                let n = left.min(limits.chunk_len as u64) as usize;
+                let mut buf = vec![0u8; n];
+                r.read_exact(&mut buf).await.map_err(io_err)?;
+                plan.written.fetch_add(n as u64, Ordering::Relaxed);
+                left -= n as u64;
+                send(Cmd::Data(buf)).await?;
+            }
+            remaining -= seg_bytes;
+            let trailer: SegmentTrailer = expect_frame(r).await?;
+            if trailer.segment != segment {
+                return Err(Error::Protocol("segment out of order".into()));
+            }
+            let abandoned = trailer.skip.is_some();
+            send(Cmd::SegEnd(trailer)).await?;
+            if abandoned {
+                break;
+            }
+            if remaining == 0 {
+                let t: EntryTrailer = expect_frame(r).await?;
+                if t.index != entry.index {
+                    return Err(Error::Protocol("trailer of another file".into()));
+                }
+                send(Cmd::EntryEnd(t)).await?;
+                break;
+            }
+            segment += 1;
+        }
+    }
+    Ok(())
+}
+
+/// The file being written now.
+struct Current {
+    index: u32,
+    temp: Option<PathBuf>,
+    file: Option<File>,
+    hasher: blake3::Hasher,
+    seg_hashes: Vec<[u8; 32]>,
+    fail: Option<FileFailReason>,
+}
+
+struct Writer {
+    plan: Arc<ReceivePlan>,
+    outcome: UnitOutcome,
+    current: Option<Current>,
+    /// Flushes and closes verified files while the unit goes on.
+    syncer: Syncer,
+    /// Folders known to exist.
+    dirs_made: HashSet<PathBuf>,
+}
+
+impl Writer {
+    fn new(plan: Arc<ReceivePlan>, unit: u32) -> Self {
+        Self {
+            plan,
+            outcome: UnitOutcome {
+                unit,
+                ..UnitOutcome::default()
+            },
+            current: None,
+            syncer: Syncer::new(),
+            dirs_made: HashSet::new(),
+        }
+    }
+
+    /// Returns the outcome after `Finish`, or `None` (temps deleted) if the stream
+    /// side went away first.
+    fn run(mut self, mut rx: mpsc::Receiver<Cmd>) -> Option<UnitOutcome> {
+        while let Some(cmd) = rx.blocking_recv() {
+            match cmd {
+                Cmd::Begin(e) => self.begin(e),
+                Cmd::Data(buf) => self.data(&buf),
+                Cmd::SegEnd(t) => self.seg_end(t),
+                Cmd::EntryEnd(t) => self.entry_end(t),
+                Cmd::Finish => {
+                    self.finish();
+                    return Some(self.outcome);
+                }
+            }
+        }
+        self.abort();
+        None
+    }
+
+    fn begin(&mut self, e: EntryHeader) {
+        let target = &self.plan.files[&e.index];
+        let mut cur = Current {
+            index: e.index,
+            temp: None,
+            file: None,
+            hasher: blake3::Hasher::new(),
+            seg_hashes: Vec::new(),
+            fail: None,
+        };
+        match create_temp(
+            &target.path,
+            self.plan.job_id,
+            e.index,
+            target.size,
+            &mut self.dirs_made,
+        ) {
+            Ok((temp, file)) => {
+                cur.temp = Some(temp);
+                cur.file = Some(file);
+            }
+            Err(err) => {
+                tracing::warn!(path = %target.path.display(), "can't create the file: {err}");
+                cur.fail = Some(FileFailReason::WriteError);
+            }
+        }
+        self.current = Some(cur);
+    }
+
+    fn data(&mut self, buf: &[u8]) {
+        let Some(cur) = self.current.as_mut() else {
+            return;
+        };
+        cur.hasher.update(buf);
+        if let Some(f) = cur.file.as_mut() {
+            if let Err(err) = f.write_all(buf) {
+                tracing::warn!("write failed: {err}");
+                cur.fail.get_or_insert(FileFailReason::WriteError);
+                cur.file = None;
+            }
+        }
+    }
+
+    fn seg_end(&mut self, t: SegmentTrailer) {
+        let Some(cur) = self.current.as_mut() else {
+            return;
+        };
+        let hash = *std::mem::take(&mut cur.hasher).finalize().as_bytes();
+        if let Some(why) = t.skip {
+            let cur = self.current.take().expect("checked");
+            drop_temp(cur.file, cur.temp.as_deref());
+            self.outcome.skipped.push((cur.index, why));
+            return;
+        }
+        if hash != t.blake3 {
+            cur.fail.get_or_insert(FileFailReason::HashMismatch);
+        }
+        cur.seg_hashes.push(hash);
+    }
+
+    fn entry_end(&mut self, t: EntryTrailer) {
+        let Some(mut cur) = self.current.take() else {
+            return;
+        };
+        if cur.fail.is_none() && content_hash(&cur.seg_hashes) != t.content_hash {
+            cur.fail = Some(FileFailReason::HashMismatch);
+        }
+        let target = &self.plan.files[&cur.index];
+        if cur.fail.is_none() {
+            if let Some(f) = &cur.file {
+                set_times(f, target);
+            }
+        }
+        match (cur.fail, cur.temp, cur.file) {
+            (None, Some(temp), Some(file)) => self.syncer.push(cur.index, temp, file),
+            (fail, temp, file) => {
+                drop_temp(file, temp.as_deref());
+                self.outcome.failed.push(FailedFile {
+                    index: cur.index,
+                    reason: fail.unwrap_or(FileFailReason::WriteError),
+                });
+            }
+        }
+    }
+
+    /// Flush all verified files, then rename them into place, then flush the folders
+    /// (`docs/receiving.md#finalizing-a-unit-batched`).
+    fn finish(&mut self) {
+        if let Some(cur) = self.current.take() {
+            drop_temp(cur.file, cur.temp.as_deref());
+        }
+        let t0 = std::time::Instant::now();
+        let synced = self.syncer.finish();
+        let t_sync = t0.elapsed();
+        let mut dirs = Vec::new();
+        // One after another: NTFS serializes changes to a folder anyway.
+        for (index, temp, sync) in synced {
+            let target = &self.plan.files[&index];
+            match sync.and_then(|()| place(&temp, &target.path)) {
+                Ok(path) => {
+                    if let Some(parent) = path.parent() {
+                        if !dirs.iter().any(|d: &PathBuf| d == parent) {
+                            dirs.push(parent.to_owned());
+                        }
+                    }
+                    self.outcome.ok.push((index, path));
+                }
+                Err(err) => {
+                    tracing::warn!(path = %target.path.display(), "can't finish the file: {err}");
+                    let _ = fs::remove_file(&temp);
+                    self.outcome.failed.push(FailedFile {
+                        index,
+                        reason: FileFailReason::WriteError,
+                    });
+                }
+            }
+        }
+        for d in dirs {
+            sync_dir(&d);
+        }
+        tracing::debug!(
+            unit = self.outcome.unit,
+            files = self.outcome.ok.len(),
+            sync_ms = t_sync.as_millis() as u64,
+            place_ms = (t0.elapsed() - t_sync).as_millis() as u64,
+            "unit finalized"
+        );
+    }
+
+    fn abort(&mut self) {
+        if let Some(cur) = self.current.take() {
+            drop_temp(cur.file, cur.temp.as_deref());
+        }
+        for (_, temp, _) in self.syncer.finish() {
+            let _ = fs::remove_file(temp);
+        }
+    }
+}
+
+fn drop_temp(file: Option<File>, temp: Option<&Path>) {
+    drop(file);
+    if let Some(t) = temp {
+        let _ = fs::remove_file(t);
+    }
+}
+
+/// `.<name>.ldpart` next to the target (`docs/receiving.md#naming-and-hiding`), created
+/// exclusively and pre-allocated.
+fn create_temp(
+    target: &Path,
+    job: JobId,
+    index: u32,
+    size: u64,
+    made: &mut HashSet<PathBuf>,
+) -> std::io::Result<(PathBuf, File)> {
+    let dir = target.parent().ok_or(ErrorKind::InvalidInput)?;
+    if !made.contains(dir) {
+        fs::create_dir_all(dir)?;
+        made.insert(dir.to_owned());
+    }
+    let name = target
+        .file_name()
+        .ok_or(ErrorKind::InvalidInput)?
+        .to_string_lossy();
+    let fallback = dir.join(format!(".ld-{job}-{index}.ldpart"));
+    let preferred = format!(".{name}.ldpart");
+    let mut candidates = Vec::new();
+    if preferred.len() <= 255 {
+        candidates.push(dir.join(preferred));
+    }
+    candidates.push(fallback.clone());
+    for (i, path) in candidates.iter().enumerate() {
+        let last = i + 1 == candidates.len();
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(f) => {
+                preallocate(&f, size)?;
+                return Ok((path.clone(), f));
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && !last => {}
+            // Ours (job id and index in the name) left from an earlier attempt.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                fs::remove_file(&fallback)?;
+                let f = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&fallback)?;
+                preallocate(&f, size)?;
+                return Ok((fallback, f));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("the fallback is always tried")
+}
+
+/// Reserves the file's size up front, so a full disk shows at the start and big files
+/// aren't fragmented. Small files skip it: one write is all they need.
+fn preallocate(f: &File, size: u64) -> std::io::Result<()> {
+    const MIN: u64 = 1024 * 1024;
+    if size >= MIN { f.set_len(size) } else { Ok(()) }
+}
+
+fn set_times(f: &File, target: &TargetFile) {
+    let t = if target.mtime_unix_ms >= 0 {
+        UNIX_EPOCH + Duration::from_millis(target.mtime_unix_ms as u64)
+    } else {
+        UNIX_EPOCH - Duration::from_millis(target.mtime_unix_ms.unsigned_abs())
+    };
+    if let Err(e) = f.set_modified(t) {
+        tracing::debug!("can't set the modification time: {e}");
+    }
+    #[cfg(unix)]
+    if target.executable {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(m) = f.metadata() {
+            let mut p = m.permissions();
+            p.set_mode(p.mode() | (p.mode() & 0o444) >> 2);
+            let _ = f.set_permissions(p);
+        }
+    }
+}
+
+type Synced = (u32, PathBuf, std::io::Result<()>);
+
+/// A few threads that flush (`fsync` / `FlushFileBuffers`) and close verified files as
+/// they come, so that per-file flushing and closing (slow on Windows, where the
+/// virus scanner runs on close) overlap with receiving instead of running one by one
+/// at the end of the unit. Files are handed over open, so nothing is opened twice.
+struct Syncer {
+    tx: Option<std::sync::mpsc::Sender<(u32, PathBuf, File)>>,
+    workers: Vec<std::thread::JoinHandle<Vec<Synced>>>,
+}
+
+impl Syncer {
+    const THREADS: usize = 8;
+
+    fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<(u32, PathBuf, File)>();
+        let rx = Arc::new(std::sync::Mutex::new(rx));
+        let workers = (0..Self::THREADS)
+            .map(|_| {
+                let rx = Arc::clone(&rx);
+                std::thread::spawn(move || {
+                    let mut done = Vec::new();
+                    loop {
+                        let next = rx.lock().map_or(None, |r| r.recv().ok());
+                        let Some((index, temp, file)) = next else {
+                            break;
+                        };
+                        let r = file.sync_all();
+                        drop(file);
+                        done.push((index, temp, r));
+                    }
+                    done
+                })
+            })
+            .collect();
+        Self {
+            tx: Some(tx),
+            workers,
+        }
+    }
+
+    fn push(&self, index: u32, temp: PathBuf, file: File) {
+        if let Some(tx) = &self.tx {
+            // The workers only stop after `finish`, so this can't fail.
+            let _ = tx.send((index, temp, file));
+        }
+    }
+
+    /// Waits for all files; returns them in manifest order.
+    fn finish(&mut self) -> Vec<Synced> {
+        self.tx = None;
+        let mut all: Vec<Synced> = self
+            .workers
+            .drain(..)
+            .flat_map(|w| w.join().unwrap_or_default())
+            .collect();
+        all.sort_by_key(|(i, _, _)| *i);
+        all
+    }
+}
+
+/// Moves `temp` to `target`, or to `name (n).ext` if `target` exists; an existing file
+/// is never replaced. A hard link is the atomic "rename unless it exists" every desktop
+/// file system offers (and much cheaper on Windows than reserving the name first);
+/// file systems without hard links (FAT, exFAT, some network drives) use [`place_reserved`].
+fn place(temp: &Path, target: &Path) -> std::io::Result<PathBuf> {
+    for n in 0..10_000u32 {
+        let candidate = if n == 0 {
+            target.to_owned()
+        } else {
+            numbered(target, n)
+        };
+        match fs::hard_link(temp, &candidate) {
+            Ok(()) => {
+                let _ = fs::remove_file(temp);
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            // A folder of that name, on some systems.
+            Err(_) if candidate.exists() => {}
+            Err(_) => return place_reserved(temp, target),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+/// Like [`place`], reserving the name with an exclusive create, then renaming over it.
+fn place_reserved(temp: &Path, target: &Path) -> std::io::Result<PathBuf> {
+    for n in 0..10_000u32 {
+        let candidate = if n == 0 {
+            target.to_owned()
+        } else {
+            numbered(target, n)
+        };
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(placeholder) => {
+                drop(placeholder);
+                if let Err(e) = fs::rename(temp, &candidate) {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(e);
+                }
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            // A folder of that name, on Windows.
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && candidate.is_dir() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+/// `photo.jpg` → `photo (2).jpg`; `.bashrc` → `.bashrc (2)`; `archive` → `archive (2)`.
+pub(crate) fn numbered(path: &Path, n: u32) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let new = match name.rfind('.') {
+        Some(dot) if dot > 0 => format!("{} ({n}){}", &name[..dot], &name[dot..]),
+        _ => format!("{name} ({n})"),
+    };
+    path.with_file_name(new)
+}
+
+#[cfg(unix)]
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) {
+    // NTFS journals the rename; there is no directory handle to flush.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbered_names() {
+        let p = Path::new("dir");
+        assert_eq!(numbered(&p.join("a.jpg"), 1), p.join("a (1).jpg"));
+        assert_eq!(numbered(&p.join("a.tar.gz"), 2), p.join("a.tar (2).gz"));
+        assert_eq!(numbered(&p.join(".bashrc"), 1), p.join(".bashrc (1)"));
+        assert_eq!(numbered(&p.join("README"), 3), p.join("README (3)"));
+    }
+}

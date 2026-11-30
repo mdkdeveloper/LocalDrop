@@ -6,7 +6,11 @@ The connection is symmetric: both sides can send jobs and make requests.
 
 Implemented as types in `localdrop-protocol` (`messages.rs`, limits and helpers in
 `limits.rs`). The QUIC connection, handshake, `Hello` and `Ping`/`Pong` run over the
-network since M2 (`localdrop-transport`); job and request messages follow with M3/M4.
+network since M2 (`localdrop-transport`). Since M3a jobs run over it too: `JobOffer`,
+`ManifestChunk`, `JobPending{AwaitingAccept}`, `JobAccept` (without `resume`), `JobReject`,
+`FileSkipped`, `UnitDone`, `JobDone`, `JobPause` / `JobResume` / `JobCancel`, `Progress`
+and unit data streams. Resume points and `SegmentFailed` follow in M3b, conflicts in M4,
+request streams in M4.
 
 ## Streams
 
@@ -81,7 +85,7 @@ listings) are split across several frames.
 | `FileSkipped{job_id, file_index, reason}` | sender | The sender could not send a file of the current unit: `SourceChanged`, `SourceLocked`, `SourceMissing`, `ReadError`. The receiver drops its temp file; the rest of the unit continues. |
 | `UnitDone{job_id, unit, files_ok[], files_failed[{index, reason}]}` | receiver | Unit written, synced and verified. `reason`: `HashMismatch` (re-sent by the sender, up to 3 times), `TargetLocked`, `WriteError`. |
 | `FileRetry{job_id, file_indices[]}` | sender | User pressed *Retry* for failed files; they are sent as a new unit at the end of the job. |
-| `JobDone{job_id}` | receiver | All files written; mirror deletions (if any) done. |
+| `JobDone{job_id}` | receiver | Every file of the manifest has an outcome (written, failed for good, skipped by either side); mirror deletions (if any) done. The receiver sends it again when a finished job is offered again. |
 | `JobPause` / `JobResume` / `JobCancel {job_id}` | either | User actions from the queue UI. Cancel is final on both sides. |
 | `Progress{job_id, bytes_written}` | receiver | Optional, ~4 per second, so the sender shows the real written progress. |
 
@@ -101,8 +105,10 @@ entry:
   frame(EntryTrailer{index, content_hash})
 segment:
   bytes[min(SEGMENT_LEN, remaining)]          // SEGMENT_LEN = 64 MiB, raw bytes, no framing
-  frame(SegmentTrailer{segment, blake3})      // hash of this segment only
+  frame(SegmentTrailer{segment, blake3, skip})  // hash of this segment only
 ```
+
+An empty file is one segment of zero bytes (a trailer, no data).
 
 - `content_hash = BLAKE3-derive-key("localdrop/v1/content", seg_hash_0 || … || seg_hash_n)`.
   A small file is one segment.
@@ -112,6 +118,13 @@ segment:
 - After each `SegmentTrailer` matches, the receiver flushes that range and persists
   "verified up to segment n". A mismatching segment is reported in `SegmentFailed` and
   re-sent; the stream continues with the following segments meanwhile.
+- **Giving up on a file mid-way.** If a source file changes, shrinks or can't be read
+  any more while it is being sent, the sender pads the rest of the current segment with
+  zeros and sets `skip: Some(SourceChanged | ReadError)` in its `SegmentTrailer`. The
+  entry ends there: no further segments, no `EntryTrailer`. The receiver drops the
+  temp file and records the file as skipped; the rest of the unit continues. A file
+  that can't be opened or changed before its entry starts is simply absent from the
+  stream. In both cases the sender also sends `FileSkipped` on the control stream.
 - A **bundle** has many entries back to back, each a whole small file — the
   "in-memory archive": no compression, no temp files, streamed both ways.
 - Entries appear in manifest order; skipped indices are simply absent.
