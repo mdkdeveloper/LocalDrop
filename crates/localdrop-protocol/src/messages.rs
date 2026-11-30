@@ -221,6 +221,11 @@ pub enum ControlMessage {
         conflicts: Vec<Conflict>,
         /// Modes the owner's permissions allow.
         allowed_modes: Vec<ConflictMode>,
+        /// How many files `Mirror` would remove from the target folder (they are not in
+        /// the upload); 0 when `Mirror` isn't allowed.
+        removes_total: u32,
+        /// The first few of them (relative to the target folder), for the confirmation.
+        removes: Vec<String>,
         /// This is the last report for the job.
         last: bool,
     },

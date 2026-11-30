@@ -384,10 +384,20 @@ class IncomingRequest extends NodeEvent {
 }
 
 class ConflictAsked extends NodeEvent {
-  const ConflictAsked(this.id, this.conflicts, this.allowedModes);
+  const ConflictAsked(
+    this.id,
+    this.conflicts,
+    this.allowedModes, {
+    this.removesTotal = 0,
+    this.removes = const [],
+  });
   final String id;
   final int conflicts;
   final List<ConflictMode> allowedModes;
+
+  /// How many files *Replace the whole folder* would remove, and the first of them.
+  final int removesTotal;
+  final List<String> removes;
 }
 
 class DecisionMade extends NodeEvent {

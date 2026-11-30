@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `destination`, `device_id`, `event`, `job_id`, `job_state`, `new`, `on_rt`, `parse_network_key`
+// These functions are ignored because they are not marked as `pub`: `conflict_mode`, `destination`, `device_id`, `event`, `job_id`, `job_state`, `new`, `on_rt`, `parse_network_key`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`, `from`
 
 /// The per-user state folder (`$LOCALDROP_HOME` or the platform default).
@@ -34,6 +34,9 @@ Future<GroupInfoDto> joinGroup({
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<LdNode>>
 abstract class LdNode implements RustOpaqueInterface {
+  /// Answers a conflict dialog (either side; the first answer wins); `None` cancels.
+  void answerConflict({required String id, ConflictModeDto? mode});
+
   /// Accept / decline an incoming job; `always` accepts this device without asking.
   void answerRequest({
     required String id,
@@ -139,6 +142,14 @@ abstract class LdNode implements RustOpaqueInterface {
 
 enum AcceptPolicyDto { autoAccept, ask }
 
+enum ConflictModeDto {
+  keepExisting,
+  keepBoth,
+  replaceWithBackup,
+  replaceConflicting,
+  mirror,
+}
+
 /// `Destination`: `share_id` empty = the inbox.
 class DestinationDto {
   final String shareId;
@@ -227,6 +238,12 @@ class EventDto {
   final BigInt c;
   final DestinationDto? destination;
 
+  /// ConflictAsked: the modes that may be chosen.
+  final List<ConflictModeDto> modes;
+
+  /// ConflictAsked: the first files `Mirror` would remove (their count is in `a`).
+  final List<String> paths;
+
   const EventDto({
     required this.kind,
     required this.on_,
@@ -240,6 +257,8 @@ class EventDto {
     required this.b,
     required this.c,
     this.destination,
+    required this.modes,
+    required this.paths,
   });
 
   @override
@@ -255,7 +274,9 @@ class EventDto {
       a.hashCode ^
       b.hashCode ^
       c.hashCode ^
-      destination.hashCode;
+      destination.hashCode ^
+      modes.hashCode ^
+      paths.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -273,7 +294,9 @@ class EventDto {
           a == other.a &&
           b == other.b &&
           c == other.c &&
-          destination == other.destination;
+          destination == other.destination &&
+          modes == other.modes &&
+          paths == other.paths;
 }
 
 enum EventKind {

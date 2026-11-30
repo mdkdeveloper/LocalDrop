@@ -103,6 +103,10 @@ pub enum NodeEvent {
         conflicts: u32,
         /// Modes that may be chosen.
         allowed_modes: Vec<ConflictMode>,
+        /// Files `Mirror` would remove (for its second confirmation).
+        removes_total: u32,
+        /// The first few of them.
+        removes: Vec<String>,
     },
     /// The open accept or conflict dialog was answered elsewhere; close it.
     DecisionMade {

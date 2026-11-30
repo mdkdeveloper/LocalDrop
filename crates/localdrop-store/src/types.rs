@@ -1,10 +1,10 @@
 //! Stored records.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use localdrop_core::{AcceptPolicy, DeviceId, JobId, PublicKey};
-use localdrop_protocol::{Destination, FileFailReason, ManifestEntry, SkipReason};
+use localdrop_protocol::{ConflictMode, Destination, FileFailReason, ManifestEntry, SkipReason};
 use serde::{Deserialize, Serialize};
 
 /// A group member we have authenticated before.
@@ -169,4 +169,9 @@ pub struct ReceiverState {
     pub skipped: BTreeMap<u32, SkipReason>,
     /// Files written in part, resumable from their last verified segment.
     pub partial: BTreeMap<u32, PartialFile>,
+    /// Files not sent because the target already has them: identical, or kept by
+    /// `KeepExisting`.
+    pub kept: BTreeSet<u32>,
+    /// The conflict mode decided for an upload into a share.
+    pub conflict_mode: Option<ConflictMode>,
 }

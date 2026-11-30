@@ -84,6 +84,7 @@ localdrop share add ~/Photos --upload --delete trash           # let the group u
 localdrop ls "Desk PC" Photos/2024                             # browse another device's share
 localdrop get "Desk PC" Photos/2024 --to ~/Pictures            # download from it
 localdrop find "Desk PC" italy                                 # search names in its shares
+localdrop put "Desk PC" Photos/2024 trip/ --on-conflict backup # upload into a share
 localdrop connect 192.168.1.42:51234                           # when discovery can't find it
 localdrop networks                                             # what is trusted and used
 ```

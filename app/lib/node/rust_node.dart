@@ -144,8 +144,12 @@ class RustNode implements NodeClient {
       _sync(() => _n.answerRequest(id: id, accept: accept, always: always));
 
   @override
-  Future<void> answerConflict(String id, ConflictMode? mode) async =>
-      throw StateError('Conflict decisions come with shared folders (M4)');
+  Future<void> answerConflict(String id, ConflictMode? mode) async => _sync(
+    () => _n.answerConflict(
+      id: id,
+      mode: mode == null ? null : rs.ConflictModeDto.values.byName(mode.name),
+    ),
+  );
 
   @override
   Future<List<NetworkView>> networks() async =>
@@ -351,11 +355,13 @@ class RustNode implements NodeClient {
           ? const InboxDestination()
           : _destination(e.destination!),
     ),
-    rs.EventKind.conflictAsked => ConflictAsked(e.id, e.count, const [
-      ConflictMode.keepBoth,
-      ConflictMode.keepExisting,
-      ConflictMode.replaceWithBackup,
-    ]),
+    rs.EventKind.conflictAsked => ConflictAsked(
+      e.id,
+      e.count,
+      [for (final m in e.modes) ConflictMode.values.byName(m.name)],
+      removesTotal: e.a.toInt(),
+      removes: e.paths,
+    ),
     rs.EventKind.decisionMade => DecisionMade(e.id),
     rs.EventKind.lowSpace => LowSpace(e.id, e.a.toInt(), e.b.toInt()),
     rs.EventKind.error => NodeError(e.text),

@@ -214,7 +214,13 @@ class _ConflictBodyState extends State<_ConflictBody> {
             const SizedBox(width: 12),
             Expanded(
               child: FilledButton(
-                onPressed: () => answer(mode),
+                onPressed: () async {
+                  if (mode == ConflictMode.mirror && k.removesTotal > 0) {
+                    final ok = await _confirmMirror(context, k);
+                    if (ok != true || !context.mounted) return;
+                  }
+                  answer(mode);
+                },
                 child: const Text('Continue'),
               ),
             ),
@@ -303,5 +309,48 @@ Future<void> showJobMenu(
   return showModalBottomSheet(
     context: context,
     builder: (ctx) => SafeArea(child: body(ctx)),
+  );
+}
+
+/// The second confirm for *Replace the whole folder* (`mirror` / `d-mirror`): it removes
+/// files the upload never mentions, so it names them and the count.
+Future<bool?> _confirmMirror(BuildContext context, ConflictAsked k) {
+  final t = Theme.of(context).textTheme;
+  final c = context.ld;
+  return showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('Remove ${k.removesTotal} files?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'The folder becomes an exact copy of the upload. These files are not in it and '
+            'are removed the way the folder deletes files (to the trash, or for good):',
+            style: t.bodyMedium,
+          ),
+          const SizedBox(height: 12),
+          for (final p in k.removes)
+            Text(p, style: t.bodySmall?.copyWith(fontFamily: 'monospace')),
+          if (k.removesTotal > k.removes.length)
+            Text(
+              '… and ${k.removesTotal - k.removes.length} more',
+              style: t.bodySmall,
+            ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: const Text('Back'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: c.danger),
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: Text('Remove ${k.removesTotal} files and replace'),
+        ),
+      ],
+    ),
   );
 }

@@ -8,8 +8,8 @@ use clap::{Parser, Subcommand};
 use localdrop_core::{DeviceId, KdfParams};
 use localdrop_discovery::net::list_interfaces;
 use localdrop_node::{
-    Audience, DeleteMode, Destination, Direction, JobState, NetworkTrust, Node, NodeEvent,
-    PermissionOverrides, Presence, SendRequest, StateDir,
+    Audience, ConflictMode, DeleteMode, Destination, Direction, JobState, NetworkTrust, Node,
+    NodeEvent, PermissionOverrides, Presence, SendRequest, StateDir,
 };
 use localdrop_protocol::EntryKind;
 
@@ -172,6 +172,20 @@ enum Command {
         device: String,
         /// `share/path` of the new folder.
         path: String,
+    },
+    /// Upload files and folders into a device's share: `put "Desk PC" Photos/2024 a.jpg`.
+    Put {
+        /// Device id, the start of one, or its name.
+        device: String,
+        /// `share[/folder]` to put them in.
+        into: String,
+        /// Files and folders to upload.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// If files already exist: `keep` (upload only new), `backup` (replace, keep the
+        /// old ones), `replace`, `mirror` (also remove what isn't uploaded). Default: ask.
+        #[arg(long)]
+        on_conflict: Option<String>,
     },
     /// Search file and folder names in a device's shares.
     Find {
@@ -757,6 +771,84 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
             r
         }
 
+        Command::Put {
+            device,
+            into,
+            files,
+            on_conflict,
+        } => {
+            let preset = match on_conflict.as_deref() {
+                None => None,
+                Some(s) => Some(parse_mode(s).ok_or_else(|| {
+                    eprintln!("--on-conflict is keep, backup, replace or mirror");
+                    localdrop_core::Error::InvalidState
+                })?),
+            };
+            let (node, mut events) = open(&dir)?;
+            node.start().await?;
+            let (peer, name) = wait_online(&node, &mut events, &device, 15).await?;
+            let (share_id, path) = remote_path(&node, peer, &into).await?;
+            let id = node.send(SendRequest {
+                target: peer,
+                sources: files,
+                destination: Destination::Share { share_id, path },
+            })?;
+            println!("uploading to {name}: {into}");
+            let state = loop {
+                let Some(ev) = events.recv().await else {
+                    break JobState::Failed;
+                };
+                match ev {
+                    NodeEvent::JobProgress {
+                        id: j,
+                        bytes_done,
+                        bytes_total,
+                        speed_bps,
+                    } if j == id => {
+                        print!(
+                            "\r{} / {} · {}/s      ",
+                            size(bytes_done),
+                            size(bytes_total),
+                            size(speed_bps)
+                        );
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                    }
+                    NodeEvent::ConflictAsked {
+                        id: j,
+                        conflicts,
+                        allowed_modes,
+                        removes_total,
+                        removes,
+                    } if j == id => {
+                        println!("\r{conflicts} file(s) already exist there.");
+                        let mode = match preset {
+                            Some(m) if allowed_modes.contains(&m) => Some(m),
+                            Some(m) => {
+                                println!("{m:?} isn't allowed there; cancelling");
+                                None
+                            }
+                            None => ask_mode(&allowed_modes, removes_total, &removes).await,
+                        };
+                        node.answer_conflict(id, mode)?;
+                    }
+                    NodeEvent::DecisionMade { id: j } if j == id => println!("decided"),
+                    NodeEvent::JobStateChanged { id: j, state }
+                        if j == id && (state.is_finished() || state == JobState::NoAnswer) =>
+                    {
+                        break state;
+                    }
+                    _ => {}
+                }
+            };
+            println!("\r{}                    ", state_text(state));
+            node.stop().await?;
+            if state == JobState::Completed {
+                Ok(())
+            } else {
+                Err(localdrop_core::Error::InvalidState)
+            }
+        }
+
         Command::Find { device, query } => {
             let (node, mut events) = open(&dir)?;
             node.start().await?;
@@ -925,6 +1017,55 @@ fn share_cmd(dir: &StateDir, cmd: ShareCmd) -> localdrop_core::Result<()> {
             Ok(())
         }
     }
+}
+
+fn parse_mode(s: &str) -> Option<ConflictMode> {
+    Some(match s {
+        "keep" => ConflictMode::KeepExisting,
+        "backup" => ConflictMode::ReplaceWithBackup,
+        "replace" => ConflictMode::ReplaceConflicting,
+        "mirror" => ConflictMode::Mirror,
+        _ => return None,
+    })
+}
+
+/// Asks on the terminal which conflict mode to use; `None` cancels.
+async fn ask_mode(
+    allowed: &[ConflictMode],
+    removes_total: u32,
+    removes: &[String],
+) -> Option<ConflictMode> {
+    let label = |m: &ConflictMode| match m {
+        ConflictMode::KeepExisting => "keep     upload only new files",
+        ConflictMode::KeepBoth => "both     keep both (name (1).ext)",
+        ConflictMode::ReplaceWithBackup => "backup   replace, keep the old versions as a backup",
+        ConflictMode::ReplaceConflicting => {
+            "replace  replace; old versions go the way the folder deletes"
+        }
+        ConflictMode::Mirror => {
+            "mirror   replace the whole folder (also removes what isn't uploaded)"
+        }
+    };
+    for m in allowed {
+        println!("  {}", label(m));
+    }
+    if allowed.contains(&ConflictMode::Mirror) && removes_total > 0 {
+        println!(
+            "  (mirror would remove {removes_total} file(s), e.g. {})",
+            removes.join(", ")
+        );
+    }
+    print!("choose (or `cancel`): ");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let line = tokio::task::spawn_blocking(|| {
+        let mut l = String::new();
+        std::io::stdin().read_line(&mut l).map(|_| l)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
+    parse_mode(line.trim()).filter(|m| allowed.contains(m))
 }
 
 /// `share/rest/of/path` → the share (by name or id prefix) and the path inside it.

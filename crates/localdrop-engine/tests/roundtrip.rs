@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use localdrop_core::JobId;
 use localdrop_engine::send::file_mtime_ms;
 use localdrop_engine::{
-    Limits, ReceivePlan, Resumable, SourceFile, TargetFile, Unit, plan_units, read_unit_header,
-    receive_unit, resume_unit, send_unit,
+    Existing, Limits, ReceivePlan, Resumable, SourceFile, TargetFile, Unit, plan_units,
+    read_unit_header, receive_unit, resume_unit, send_unit,
 };
 use localdrop_protocol::{EntryKind, FileFailReason, ManifestEntry, SkipReason, UnitHeader};
 
@@ -76,6 +76,7 @@ fn plan_for(job: &Job, dest: &Path) -> Arc<ReceivePlan> {
                         size: e.size,
                         mtime_unix_ms: e.mtime_unix_ms,
                         executable: false,
+                        existing: Existing::KeepBoth,
                     },
                 )
             })
@@ -363,5 +364,40 @@ async fn a_bad_segment_is_sent_again_alone() {
         .unwrap();
     assert_eq!(out.ok.len(), 1, "{out:?}");
     assert_eq!(fs::read(dest.join("big.bin")).unwrap(), content);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacing_keeps_the_old_version_where_asked() {
+    let root = tempdir();
+    let (src, dest) = (root.join("src"), root.join("dest"));
+    let limits = small_limits();
+    let j = job(
+        &src,
+        &[("a.txt", b"new a".to_vec()), ("b.txt", b"new b".to_vec())],
+    );
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("a.txt"), b"old a").unwrap();
+    fs::write(dest.join("b.txt"), b"old b").unwrap();
+    let backup = root.join("backup/a.txt");
+    let holding = root.join("holding/b.txt");
+    let mut plan = Arc::try_unwrap(plan_for(&j, &dest)).unwrap();
+    plan.files.get_mut(&0).unwrap().existing = Existing::Replace {
+        keep_old_at: Some(backup.clone()),
+        trash_old: false,
+    };
+    plan.files.get_mut(&1).unwrap().existing = Existing::Replace {
+        keep_old_at: Some(holding.clone()),
+        trash_old: true,
+    };
+    let units = plan_units(&j.manifest, &HashSet::new(), &limits, 0);
+    let (bytes, _) = encode(&j, &units[0], limits).await;
+    let out = decode(&bytes, Arc::new(plan), limits).await.unwrap();
+    assert_eq!(out.ok.len(), 2, "{out:?}");
+    assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"new a");
+    assert_eq!(fs::read(dest.join("b.txt")).unwrap(), b"new b");
+    assert_eq!(fs::read(&backup).unwrap(), b"old a");
+    assert_eq!(fs::read(&holding).unwrap(), b"old b");
+    assert_eq!(out.to_trash, [holding]);
     fs::remove_dir_all(root).unwrap();
 }

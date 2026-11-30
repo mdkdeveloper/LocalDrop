@@ -133,6 +133,8 @@ pub enum FileState {
     Waiting,
     /// Delivered and verified.
     Done,
+    /// Not sent: the target already had it (identical, or kept by `KeepExisting`).
+    Kept,
     /// Failed on the receiver (hash mismatch three times, target locked, write error).
     Failed(localdrop_protocol::FileFailReason),
     /// The sender couldn't send it (changed, locked, missing, read error).

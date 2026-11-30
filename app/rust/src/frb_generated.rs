@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1360418529;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1920573340;
 
 // Section: executor
 
@@ -48,6 +48,61 @@ flutter_rust_bridge::frb_generated_default_handler!();
 
 // Section: wire_funcs
 
+fn wire__crate__api__node__LdNode_answer_conflict_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "LdNode_answer_conflict",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<LdNode>,
+            >>::sse_decode(&mut deserializer);
+            let api_id = <String>::sse_decode(&mut deserializer);
+            let api_mode =
+                <Option<crate::api::node::ConflictModeDto>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                (move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_that, 0, false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::node::LdNode::answer_conflict(
+                        &*api_that_guard,
+                        api_id,
+                        api_mode,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })(),
+            )
+        },
+    )
+}
 fn wire__crate__api__node__LdNode_answer_request_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -2090,6 +2145,21 @@ impl SseDecode for bool {
     }
 }
 
+impl SseDecode for crate::api::node::ConflictModeDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::node::ConflictModeDto::KeepExisting,
+            1 => crate::api::node::ConflictModeDto::KeepBoth,
+            2 => crate::api::node::ConflictModeDto::ReplaceWithBackup,
+            3 => crate::api::node::ConflictModeDto::ReplaceConflicting,
+            4 => crate::api::node::ConflictModeDto::Mirror,
+            _ => unreachable!("Invalid variant for ConflictModeDto: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::node::DestinationDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2151,6 +2221,8 @@ impl SseDecode for crate::api::node::EventDto {
         let mut var_c = <u64>::sse_decode(deserializer);
         let mut var_destination =
             <Option<crate::api::node::DestinationDto>>::sse_decode(deserializer);
+        let mut var_modes = <Vec<crate::api::node::ConflictModeDto>>::sse_decode(deserializer);
+        let mut var_paths = <Vec<String>>::sse_decode(deserializer);
         return crate::api::node::EventDto {
             kind: var_kind,
             on: var_on_,
@@ -2164,6 +2236,8 @@ impl SseDecode for crate::api::node::EventDto {
             b: var_b,
             c: var_c,
             destination: var_destination,
+            modes: var_modes,
+            paths: var_paths,
         };
     }
 }
@@ -2335,6 +2409,20 @@ impl SseDecode for Vec<String> {
     }
 }
 
+impl SseDecode for Vec<crate::api::node::ConflictModeDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::node::ConflictModeDto>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::node::DeviceDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2486,6 +2574,19 @@ impl SseDecode for Option<crate::api::node::AcceptPolicyDto> {
     }
 }
 
+impl SseDecode for Option<crate::api::node::ConflictModeDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::node::ConflictModeDto>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::node::DestinationDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2592,29 +2693,29 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        2 => wire__crate__api__node__LdNode_change_password_impl(port, ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__node__LdNode_connect_address_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__node__LdNode_events_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__node__LdNode_leave_group_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__node__LdNode_open_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__node__LdNode_ping_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__node__LdNode_send_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__node__LdNode_set_discovery_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__node__LdNode_set_fixed_port_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__node__LdNode_set_network_settings_impl(
+        3 => wire__crate__api__node__LdNode_change_password_impl(port, ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__node__LdNode_connect_address_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__node__LdNode_events_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__node__LdNode_leave_group_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__node__LdNode_open_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__node__LdNode_ping_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__node__LdNode_send_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__node__LdNode_set_discovery_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__node__LdNode_set_fixed_port_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__node__LdNode_set_network_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        31 => {
+        32 => {
             wire__crate__api__node__LdNode_set_network_trust_impl(port, ptr, rust_vec_len, data_len)
         }
-        32 => wire__crate__api__node__LdNode_set_visible_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__node__LdNode_start_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__node__LdNode_stop_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__node__init_app_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__node__join_group_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__node__LdNode_set_visible_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__node__LdNode_start_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__node__LdNode_stop_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__node__init_app_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__node__join_group_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2627,29 +2728,30 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        1 => wire__crate__api__node__LdNode_answer_request_impl(ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__node__LdNode_device_id_impl(ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__node__LdNode_device_name_impl(ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__node__LdNode_devices_impl(ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__node__LdNode_discovery_on_impl(ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__node__LdNode_fixed_port_impl(ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__node__LdNode_forget_device_impl(ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__node__LdNode_forget_network_impl(ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__node__LdNode_group_info_impl(ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__node__LdNode_inbox_dir_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__node__LdNode_job_action_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__node__LdNode_job_files_impl(ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__node__LdNode_jobs_impl(ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__node__LdNode_listen_port_impl(ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__node__LdNode_network_settings_impl(ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__node__LdNode_networks_impl(ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__node__LdNode_rename_network_impl(ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__node__LdNode_set_device_accept_impl(ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__node__LdNode_set_device_name_impl(ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__node__LdNode_set_inbox_dir_impl(ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__node__LdNode_visible_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__node__default_home_impl(ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__node__is_joined_impl(ptr, rust_vec_len, data_len),
+        1 => wire__crate__api__node__LdNode_answer_conflict_impl(ptr, rust_vec_len, data_len),
+        2 => wire__crate__api__node__LdNode_answer_request_impl(ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__node__LdNode_device_id_impl(ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__node__LdNode_device_name_impl(ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__node__LdNode_devices_impl(ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__node__LdNode_discovery_on_impl(ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__node__LdNode_fixed_port_impl(ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__node__LdNode_forget_device_impl(ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__node__LdNode_forget_network_impl(ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__node__LdNode_group_info_impl(ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__node__LdNode_inbox_dir_impl(ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__node__LdNode_job_action_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__node__LdNode_job_files_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__node__LdNode_jobs_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__node__LdNode_listen_port_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__node__LdNode_network_settings_impl(ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__node__LdNode_networks_impl(ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__node__LdNode_rename_network_impl(ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__node__LdNode_set_device_accept_impl(ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__node__LdNode_set_device_name_impl(ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__node__LdNode_set_inbox_dir_impl(ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__node__LdNode_visible_impl(ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__node__default_home_impl(ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__node__is_joined_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2689,6 +2791,30 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::node::AcceptPolicyDto>
     for crate::api::node::AcceptPolicyDto
 {
     fn into_into_dart(self) -> crate::api::node::AcceptPolicyDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::node::ConflictModeDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::KeepExisting => 0.into_dart(),
+            Self::KeepBoth => 1.into_dart(),
+            Self::ReplaceWithBackup => 2.into_dart(),
+            Self::ReplaceConflicting => 3.into_dart(),
+            Self::Mirror => 4.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::node::ConflictModeDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::node::ConflictModeDto>
+    for crate::api::node::ConflictModeDto
+{
+    fn into_into_dart(self) -> crate::api::node::ConflictModeDto {
         self
     }
 }
@@ -2772,6 +2898,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::node::EventDto {
             self.b.into_into_dart().into_dart(),
             self.c.into_into_dart().into_dart(),
             self.destination.into_into_dart().into_dart(),
+            self.modes.into_into_dart().into_dart(),
+            self.paths.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3131,6 +3259,25 @@ impl SseEncode for bool {
     }
 }
 
+impl SseEncode for crate::api::node::ConflictModeDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::node::ConflictModeDto::KeepExisting => 0,
+                crate::api::node::ConflictModeDto::KeepBoth => 1,
+                crate::api::node::ConflictModeDto::ReplaceWithBackup => 2,
+                crate::api::node::ConflictModeDto::ReplaceConflicting => 3,
+                crate::api::node::ConflictModeDto::Mirror => 4,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::api::node::DestinationDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3182,6 +3329,8 @@ impl SseEncode for crate::api::node::EventDto {
         <u64>::sse_encode(self.b, serializer);
         <u64>::sse_encode(self.c, serializer);
         <Option<crate::api::node::DestinationDto>>::sse_encode(self.destination, serializer);
+        <Vec<crate::api::node::ConflictModeDto>>::sse_encode(self.modes, serializer);
+        <Vec<String>>::sse_encode(self.paths, serializer);
     }
 }
 
@@ -3342,6 +3491,16 @@ impl SseEncode for Vec<String> {
     }
 }
 
+impl SseEncode for Vec<crate::api::node::ConflictModeDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::node::ConflictModeDto>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::node::DeviceDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3466,6 +3625,16 @@ impl SseEncode for Option<crate::api::node::AcceptPolicyDto> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::node::AcceptPolicyDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::node::ConflictModeDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::node::ConflictModeDto>::sse_encode(value, serializer);
         }
     }
 }

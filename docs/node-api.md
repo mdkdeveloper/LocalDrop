@@ -107,7 +107,7 @@ keeps discovery running.
 | `job_files(id) -> Vec<FileView{index, path, size, state}>` — `state`: `Waiting`, `Done`, `Failed(FileFailReason)`, `Skipped(SkipReason)`; files only, manifest order | ✔ (M3c), both sides | `details`, `d-details` |
 | `answer_request(id, AcceptAnswer{accept, always})` | ✔; `always` sets the device's override to auto-accept; unanswered requests are declined after 10 minutes (`JobReject{NoAnswer}`, `DecisionMade` closes the dialog) | `incoming`, `d-incoming` |
 | `inbox_dir()` / `set_inbox_dir(path)` — saved in the settings | ✔ | `settings`, `d-general` |
-| `answer_conflict(id, Option<ConflictMode>)` — `None` cancels | M4 | `conflict`, `d-conflict`, `mirror`, `d-mirror` |
+| `answer_conflict(id, Option<ConflictMode>)` — `None` cancels; on the sender or the owner, the first answer wins | ✔ (M4b) | `conflict`, `d-conflict`, `mirror`, `d-mirror` |
 | `answer_source_changed(id, SourceChangedChoice)` | M5 | `changed`, `d-changed` |
 
 Queued jobs to a device are offered as soon as it is connected, in queue order; while one
@@ -162,8 +162,10 @@ or `NotFound` from the owner. A download lands in `to` without an accept dialog.
 field (`None` = inherit); `Permissions{browse, download, upload, delete: Deny|Trash|Permanent}`
 defaults to read-only. Saved in the settings file.
 
-Still to be added in M4 (shape decided then): uploads into shares and conflict dialogs
-(M4b), backups and app trash (`backups`, `restore`, `clear-backups` and their desktop
+Uploads into a share are `send` with `Destination::Share{share_id, path}` (M4b): the
+owner checks `upload` there and for every target (nested shares, links), skips identical
+files (`FileState::Kept`), and applies the share's conflict policy (`Auto(mode)`, or
+`Ask` both sides with `ConflictAsked`). Still to be added in M4: backups and app trash (`backups`, `restore`, `clear-backups` and their desktop
 versions, M4c). App settings beyond `NodeConfig` (`settings`,
 `d-general`, `notifs`) follow in M6.
 
@@ -183,7 +185,7 @@ All variants of `NodeEvent` (`#[non_exhaustive]`: the app must handle unknown on
 | `JobProgress{id, bytes_done, bytes_total, speed_bps}` | ~4/s for the job in flight | row, details, tray |
 | `JobRemoved{id}` | row cleared | transfers |
 | `IncomingRequest{id, from, name, files, bytes, destination}` | accept policy `Ask` | `incoming`, `d-incoming`, notification |
-| `ConflictAsked{id, conflicts, allowed_modes}` | dialog on both sides | `conflict`, `d-conflict` |
+| `ConflictAsked{id, conflicts, allowed_modes, removes_total, removes}` | dialog on both sides; `removes*` for the `Mirror` confirmation | `conflict`, `d-conflict`, `mirror`, `d-mirror` |
 | `DecisionMade{id}` | answered on the other side; close the dialog | — |
 | `SourceChanged{id, changed, missing}` | queued files changed | `changed`, `d-changed` |
 | `LowSpace{id, free, needed}` | receiver almost full | `low-space`, `d-low-space` |
