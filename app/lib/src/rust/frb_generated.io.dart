@@ -62,6 +62,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AcceptPolicyDto dco_decode_box_autoadd_accept_policy_dto(dynamic raw);
 
   @protected
+  ConflictModeDto dco_decode_box_autoadd_conflict_mode_dto(dynamic raw);
+
+  @protected
   DestinationDto dco_decode_box_autoadd_destination_dto(dynamic raw);
 
   @protected
@@ -75,6 +78,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_box_autoadd_u_16(dynamic raw);
+
+  @protected
+  ConflictModeDto dco_decode_conflict_mode_dto(dynamic raw);
 
   @protected
   DestinationDto dco_decode_destination_dto(dynamic raw);
@@ -119,6 +125,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<ConflictModeDto> dco_decode_list_conflict_mode_dto(dynamic raw);
+
+  @protected
   List<DeviceDto> dco_decode_list_device_dto(dynamic raw);
 
   @protected
@@ -150,6 +159,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AcceptPolicyDto? dco_decode_opt_box_autoadd_accept_policy_dto(dynamic raw);
+
+  @protected
+  ConflictModeDto? dco_decode_opt_box_autoadd_conflict_mode_dto(dynamic raw);
 
   @protected
   DestinationDto? dco_decode_opt_box_autoadd_destination_dto(dynamic raw);
@@ -225,6 +237,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ConflictModeDto sse_decode_box_autoadd_conflict_mode_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DestinationDto sse_decode_box_autoadd_destination_dto(
     SseDeserializer deserializer,
   );
@@ -244,6 +261,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_box_autoadd_u_16(SseDeserializer deserializer);
+
+  @protected
+  ConflictModeDto sse_decode_conflict_mode_dto(SseDeserializer deserializer);
 
   @protected
   DestinationDto sse_decode_destination_dto(SseDeserializer deserializer);
@@ -288,6 +308,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
+  List<ConflictModeDto> sse_decode_list_conflict_mode_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<DeviceDto> sse_decode_list_device_dto(SseDeserializer deserializer);
 
   @protected
@@ -321,6 +346,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AcceptPolicyDto? sse_decode_opt_box_autoadd_accept_policy_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ConflictModeDto? sse_decode_opt_box_autoadd_conflict_mode_dto(
     SseDeserializer deserializer,
   );
 
@@ -413,6 +443,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_conflict_mode_dto(
+    ConflictModeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_destination_dto(
     DestinationDto self,
     SseSerializer serializer,
@@ -435,6 +471,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_u_16(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_conflict_mode_dto(
+    ConflictModeDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_destination_dto(
@@ -480,6 +522,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_conflict_mode_dto(
+    List<ConflictModeDto> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_device_dto(
@@ -532,6 +580,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_accept_policy_dto(
     AcceptPolicyDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_conflict_mode_dto(
+    ConflictModeDto? self,
     SseSerializer serializer,
   );
 

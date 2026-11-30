@@ -11,7 +11,8 @@ network since M2 (`localdrop-transport`). Since M3a jobs run over it too: `JobOf
 M3b), `JobReject`, `SegmentFailed`, `FileSkipped`, `UnitDone`, `JobDone`, `JobPause` /
 `JobResume` / `JobCancel`, `Progress` and unit data streams. Since M4a request streams
 carry all requests (`ListShares`, `ListDir`, `Stat`, `Search`, `Download`, `Delete`,
-`MakeDir`); uploads into shares and conflicts follow in M4b.
+`MakeDir`); since M4b jobs with `Destination::Share` (uploads), `ConflictReport` and
+`ConflictDecision`.
 
 ## Streams
 
@@ -78,8 +79,8 @@ listings) are split across several frames.
 | `JobOffer{job_id, name, destination, total_files, total_bytes, deferred}` | sender | Proposes a job. `destination = Inbox \| Share{share_id, path}`. `deferred` marks jobs from the offline queue (go to `deferred_inbox_dir` when `Inbox`). |
 | `ManifestChunk{job_id, entries[], last}` | sender | Manifest: `{index, path, kind: File\|Dir, size, mtime_unix_ms, executable}`. Paths relative, `/`-separated; indices dense from 0. Chunks stay under ~512 KiB encoded (`manifest_chunks`). |
 | `JobPending{job_id, reason: AwaitingAccept\|AwaitingConflictDecision\|LowSpace{free, needed}}` | receiver | Receiver waits for a human (accept requests time out after 10 min, see [security.md](security.md#accept-policy)) or for free space ([transfers.md](transfers.md#running-out-of-space)). Sender pauses the job and serves other jobs. A later `JobAccept{resume}` continues it. |
-| `ConflictReport{job_id, conflicts[], allowed_modes[], last}` | receiver | Files that already exist (and differ) as `{index, existing_size, existing_mtime_unix_ms}`, and the modes the owner's permissions allow (`KeepExisting`, `KeepBoth` for the inbox, `ReplaceWithBackup`, `ReplaceConflicting`, `Mirror`). Split like the manifest when long. Shown in the sender's dialog. |
-| `ConflictDecision{job_id, mode}` | either | First valid decision wins; the receiver confirms with `JobAccept`. Either side may also answer `JobCancel`. |
+| `ConflictReport{job_id, conflicts[], allowed_modes[], removes_total, removes[], last}` | receiver | Files that already exist (and differ) as `{index, existing_size, existing_mtime_unix_ms}`, and the modes the owner's permissions allow (`KeepExisting`, `KeepBoth` for the inbox, `ReplaceWithBackup`, `ReplaceConflicting`, `Mirror`). `removes_total` / `removes`: how many files `Mirror` would remove and the first 20 of them (for its confirmation). Split in reports of 10 000 conflicts; followed by `JobPending{AwaitingConflictDecision}`. Shown in the sender's dialog. Files with the same size and mtime are not conflicts: they are skipped (`JobAccept.skip`). |
+| `ConflictDecision{job_id, mode}` | sender | The sender's answer. The owner answers locally; the first valid decision on either side wins and the owner confirms with `JobAccept` (which closes the sender's dialog). Later or not allowed decisions are ignored. Either side may also answer `JobCancel`. |
 | `JobAccept{job_id, skip[], resume}` | receiver | Start/continue sending. `skip`: manifest indices not to send (identical or `KeepExisting`). `resume`: `{unit, file_index, segment}` to continue from, absent = from the start. |
 | `SegmentFailed{job_id, file_index, segment}` | receiver | Segment hash mismatch in a file with more than one segment; the receiver keeps segments `0..segment` (verified and flushed). Sent right before the unit's `UnitDone`, which lists the file as `HashMismatch`; the sender then continues the file from `segment` in a large unit of its own after the current one (`first_segment = segment`). Counts as one of the file's 3 attempts. |
 | `JobReject{job_id, reason}` | receiver | `Declined`, `NoAnswer` (accept request timed out), `NoSpace`, `Denied` (no permission), `Other`. |

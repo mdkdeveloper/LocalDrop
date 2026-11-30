@@ -200,6 +200,8 @@ pub fn demo() -> Script {
                     ConflictMode::KeepExisting,
                     ConflictMode::ReplaceWithBackup,
                 ],
+                removes_total: 0,
+                removes: vec![],
             },
         )
         .then(3000, NodeEvent::DecisionMade { id: SCANS })

@@ -177,6 +177,24 @@ impl From<ln::JobView> for JobDto {
     }
 }
 
+pub enum ConflictModeDto {
+    KeepExisting,
+    KeepBoth,
+    ReplaceWithBackup,
+    ReplaceConflicting,
+    Mirror,
+}
+
+fn conflict_mode(m: ln::ConflictMode) -> ConflictModeDto {
+    match m {
+        ln::ConflictMode::KeepExisting => ConflictModeDto::KeepExisting,
+        ln::ConflictMode::KeepBoth => ConflictModeDto::KeepBoth,
+        ln::ConflictMode::ReplaceWithBackup => ConflictModeDto::ReplaceWithBackup,
+        ln::ConflictMode::ReplaceConflicting => ConflictModeDto::ReplaceConflicting,
+        ln::ConflictMode::Mirror => ConflictModeDto::Mirror,
+    }
+}
+
 pub enum FileStateDto {
     Waiting,
     Done,
@@ -200,6 +218,7 @@ impl From<ln::FileView> for FileDto {
         let (state, reason) = match f.state {
             ln::FileState::Waiting => (FileStateDto::Waiting, ""),
             ln::FileState::Done => (FileStateDto::Done, ""),
+            ln::FileState::Kept => (FileStateDto::Done, "kept"),
             ln::FileState::Failed(r) => (
                 FileStateDto::Failed,
                 match r {
@@ -310,6 +329,10 @@ pub struct EventDto {
     pub b: u64,
     pub c: u64,
     pub destination: Option<DestinationDto>,
+    /// ConflictAsked: the modes that may be chosen.
+    pub modes: Vec<ConflictModeDto>,
+    /// ConflictAsked: the first files `Mirror` would remove (their count is in `a`).
+    pub paths: Vec<String>,
 }
 
 impl EventDto {
@@ -327,6 +350,8 @@ impl EventDto {
             b: 0,
             c: 0,
             destination: None,
+            modes: Vec::new(),
+            paths: Vec::new(),
         }
     }
 }
@@ -407,9 +432,18 @@ fn event(e: NodeEvent) -> EventDto {
             destination: Some(destination(&d)),
             ..EventDto::new(K::IncomingRequest)
         },
-        NodeEvent::ConflictAsked { id, conflicts, .. } => EventDto {
+        NodeEvent::ConflictAsked {
+            id,
+            conflicts,
+            allowed_modes,
+            removes_total,
+            removes,
+        } => EventDto {
             id: id.to_string(),
             count: conflicts,
+            a: u64::from(removes_total),
+            modes: allowed_modes.into_iter().map(conflict_mode).collect(),
+            paths: removes,
             ..EventDto::new(K::ConflictAsked)
         },
         NodeEvent::DecisionMade { id } => EventDto {
@@ -810,6 +844,19 @@ impl LdNode {
             JobActionDto::Clear => ln::JobAction::Clear,
         };
         Ok(self.node.job_action(job_id(&id)?, a)?)
+    }
+
+    /// Answers a conflict dialog (either side; the first answer wins); `None` cancels.
+    #[frb(sync)]
+    pub fn answer_conflict(&self, id: String, mode: Option<ConflictModeDto>) -> Result<()> {
+        let mode = mode.map(|m| match m {
+            ConflictModeDto::KeepExisting => ln::ConflictMode::KeepExisting,
+            ConflictModeDto::KeepBoth => ln::ConflictMode::KeepBoth,
+            ConflictModeDto::ReplaceWithBackup => ln::ConflictMode::ReplaceWithBackup,
+            ConflictModeDto::ReplaceConflicting => ln::ConflictMode::ReplaceConflicting,
+            ConflictModeDto::Mirror => ln::ConflictMode::Mirror,
+        });
+        Ok(self.node.answer_conflict(job_id(&id)?, mode)?)
     }
 
     /// Accept / decline an incoming job; `always` accepts this device without asking.

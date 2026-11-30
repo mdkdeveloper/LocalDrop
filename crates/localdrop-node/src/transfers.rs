@@ -27,13 +27,13 @@ use std::time::{Duration, Instant};
 
 use localdrop_core::{AcceptPolicy, AcceptSettings, DeviceId, Error, JobId, Result};
 use localdrop_engine::{
-    Checkpoint, Limits, MAX_ATTEMPTS, ReceivePlan, Resumable, SourceFile, TargetFile, Unit,
-    UnitOutcome, plan_units, read_unit_header, receive_unit, resume_unit, send_unit,
+    Checkpoint, Existing, Limits, MAX_ATTEMPTS, ReceivePlan, Resumable, SourceFile, TargetFile,
+    Unit, UnitOutcome, plan_units, read_unit_header, receive_unit, resume_unit, send_unit,
 };
 use localdrop_protocol::{
-    ControlMessage, Destination, EntryKind, FailedFile, FileFailReason, MAX_MANIFEST_ENTRIES,
-    ManifestEntry, PendingReason, RejectReason, ResumePoint, SkipReason, UnitHeader,
-    check_path_len, manifest_chunks, sanitize_file_name,
+    ConflictMode, ControlMessage, Destination, EntryKind, FailedFile, FileFailReason,
+    MAX_MANIFEST_ENTRIES, ManifestEntry, PendingReason, RejectReason, ResumePoint, SkipReason,
+    UnitHeader, check_path_len, manifest_chunks, sanitize_file_name,
 };
 use localdrop_store::{
     Direction, Job, JobEntry, JobState, PartialFile, ReceiverState, SourceStorage,
@@ -53,6 +53,8 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const SPACE_MARGIN_MIN: u64 = 1024 * 1024 * 1024;
 /// How often a job paused for low space checks again.
 pub(crate) const LOW_SPACE_RECHECK: Duration = Duration::from_secs(30);
+/// Conflicts per `ConflictReport` (each is ~20 bytes; well inside a frame).
+const CONFLICTS_PER_REPORT: usize = 10_000;
 /// How long an incoming request waits for the user (`ACCEPT_TIMEOUT`).
 pub(crate) const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -65,6 +67,8 @@ pub(crate) enum LinkCmd {
     Action(JobId, JobAction),
     /// The user answered an incoming request.
     Answer(JobId, bool),
+    /// The user answered a conflict dialog; `None` cancels the job.
+    Conflict(JobId, Option<ConflictMode>),
 }
 
 /// Where incoming files go and whether to ask first.
@@ -89,6 +93,7 @@ fn settled(st: &ReceiverState) -> HashSet<u32> {
         .keys()
         .chain(st.failed.keys())
         .chain(st.skipped.keys())
+        .chain(st.kept.iter())
         .copied()
         .collect()
 }
@@ -108,7 +113,7 @@ fn partial_bytes(st: &ReceiverState, seg_len: u64) -> u64 {
 /// Bytes on disk for the job: finished files plus verified parts.
 fn received_bytes(st: &ReceiverState, job: &Job, seg_len: u64) -> u64 {
     let done: u64 = file_entries(job)
-        .filter(|e| st.done.contains_key(&e.index))
+        .filter(|e| st.done.contains_key(&e.index) || st.kept.contains(&e.index))
         .map(|e| e.size)
         .sum();
     done + partial_bytes(st, seg_len)
@@ -377,6 +382,10 @@ struct Link {
     low_space: HashMap<JobId, Instant>,
     /// Incoming jobs waiting for the user, since when (`ACCEPT_TIMEOUT`).
     asked: HashMap<JobId, Instant>,
+    /// Owner: uploads waiting for a conflict decision, with the allowed modes.
+    conflict_asks: HashMap<JobId, Vec<ConflictMode>>,
+    /// Sender: conflict reports being received (count, allowed, removals).
+    conflict_reports: HashMap<JobId, (u32, Vec<ConflictMode>, u32, Vec<String>)>,
 }
 
 impl Link {
@@ -400,6 +409,8 @@ impl Link {
             speeds: HashMap::new(),
             low_space: HashMap::new(),
             asked: HashMap::new(),
+            conflict_asks: HashMap::new(),
+            conflict_reports: HashMap::new(),
         }
     }
 
@@ -603,6 +614,23 @@ impl Link {
                 .store
                 .put_receiver_state(&id, &ReceiverState::default());
         }
+        // Files the receiver doesn't need (identical, kept) are settled here too.
+        let resumed = resume.map(|r| r.file_index);
+        let not_sent: Vec<u32> = skip
+            .iter()
+            .copied()
+            .filter(|i| Some(*i) != resumed)
+            .collect();
+        self.shared.update_recv(&id, |st| {
+            for i in not_sent {
+                if !st.done.contains_key(&i)
+                    && !st.failed.contains_key(&i)
+                    && !st.skipped.contains_key(&i)
+                {
+                    st.kept.insert(i);
+                }
+            }
+        });
         let o = self.out.entry(id).or_insert_with(|| OutJob {
             manifest,
             units: VecDeque::new(),
@@ -731,14 +759,24 @@ impl Link {
             .await;
             return;
         }
-        if matches!(offer.destination, Destination::Share { .. }) {
-            // Shares come with M4.
-            self.send(ControlMessage::JobReject {
-                job_id: id,
-                reason: RejectReason::Denied,
-            })
-            .await;
-            return;
+        if let Destination::Share { .. } = &offer.destination {
+            // Checked before anything is stored: may this device upload there at all?
+            let shares = self
+                .shared
+                .settings
+                .lock()
+                .expect("poisoned")
+                .shares
+                .clone();
+            if let Err(e) = crate::uploads::upload_target(&shares, &self.peer, &offer.destination) {
+                tracing::info!(%id, peer = %self.peer, "upload refused: {e}");
+                self.send(ControlMessage::JobReject {
+                    job_id: id,
+                    reason: RejectReason::Denied,
+                })
+                .await;
+                return;
+            }
         }
         let existing = self.shared.store.job(&id).ok().flatten();
         match existing {
@@ -932,34 +970,54 @@ impl Link {
         }
     }
 
-    /// Chooses the folder, creates the job's folders, checks the free space and sends
-    /// `JobAccept` with what is there already: finished files to skip and the partly
-    /// written file to continue.
+    /// Chooses the folder, creates the job's folders, looks for conflicts (uploads into
+    /// shares), checks the free space and sends `JobAccept` with what is there already:
+    /// finished and kept files to skip and the partly written file to continue. With
+    /// conflicts and no decided mode, both sides are asked first.
     async fn accept(&mut self, id: JobId) {
         let Some(job) = self.job(&id) else { return };
         let cfg = self.shared.recv_cfg.lock().expect("poisoned").clone();
+        let shares = self
+            .shared
+            .settings
+            .lock()
+            .expect("poisoned")
+            .shares
+            .clone();
         let seg_len = self.limits.segment_len.max(1);
+        let upload = match crate::uploads::upload_target(&shares, &self.peer, &job.destination) {
+            Ok(u) => u,
+            Err(e) => {
+                tracing::info!(%id, "upload refused: {e}");
+                self.refuse(&job, RejectReason::Denied).await;
+                return;
+            }
+        };
         let prepared = self
             .shared
-            .update_recv(&id, |st| prepare(st, &job, &cfg, seg_len))
+            .update_recv(&id, |st| prepare(st, &job, &cfg, seg_len, upload.as_ref()))
             .transpose();
         let p = match prepared {
             Ok(Some(p)) => p,
             Ok(None) => return,
+            Err(Error::PermissionDenied) => {
+                tracing::info!(%id, "upload refused: a target isn't allowed");
+                self.refuse(&job, RejectReason::Denied).await;
+                return;
+            }
             Err(e) => {
                 tracing::warn!(%id, "can't prepare the destination: {e}");
                 self.shared.emit(NodeEvent::Error {
                     message: format!("Can't receive “{}”: {e}", job.name),
                 });
-                self.send(ControlMessage::JobReject {
-                    job_id: id,
-                    reason: RejectReason::Other,
-                })
-                .await;
-                self.shared.set_job_state(&id, JobState::Failed);
+                self.refuse(&job, RejectReason::Other).await;
                 return;
             }
         };
+        if let Some(ask) = p.ask {
+            self.ask_conflicts(id, ask).await;
+            return;
+        }
         if let Some((free, needed)) = self.short_of_space(&p.root, p.needed) {
             if p.started {
                 self.pause_low_space(id, free, needed).await;
@@ -973,37 +1031,33 @@ impl Link {
                         needed / 1_000_000
                     ),
                 });
-                self.send(ControlMessage::JobReject {
-                    job_id: id,
-                    reason: RejectReason::NoSpace,
-                })
-                .await;
-                self.shared.set_job_state(&id, JobState::Failed);
-                let _ = self.shared.store.remove_receiver_state(&id);
-                if p.root != cfg.inbox_dir {
+                self.refuse(&job, RejectReason::NoSpace).await;
+                if p.root != cfg.inbox_dir && upload.is_none() {
                     let _ = std::fs::remove_dir(&p.root); // only if still empty
                 }
             }
             return;
         }
-        let root = p.root.clone();
         let files: HashMap<u32, TargetFile> = file_entries(&job)
             .filter_map(|m| {
+                let (path, existing) = p.targets.get(&m.index)?.clone();
                 Some((
                     m.index,
                     TargetFile {
-                        path: target_path(&root, &m.path)?,
+                        path,
                         size: m.size,
                         mtime_unix_ms: m.mtime_unix_ms,
                         executable: m.executable,
+                        existing,
                     },
                 ))
             })
             .collect();
+        let targets = p.targets.clone();
         let _ = self.shared.store.update_job(&id, &mut |j| {
             for e in &mut j.entries {
-                if e.local_path.is_none() {
-                    e.local_path = target_path(&root, &e.manifest.path);
+                if let Some((path, _)) = targets.get(&e.manifest.index) {
+                    e.local_path = Some(path.clone());
                 }
             }
         });
@@ -1040,6 +1094,104 @@ impl Link {
             self.shared.set_job_state(&id, JobState::InProgress);
         }
         self.check_done(id).await;
+    }
+
+    /// Rejects an incoming job for good.
+    async fn refuse(&mut self, job: &Job, reason: RejectReason) {
+        self.send(ControlMessage::JobReject {
+            job_id: job.id,
+            reason,
+        })
+        .await;
+        self.shared.set_job_state(&job.id, JobState::Failed);
+        let _ = self.shared.store.remove_receiver_state(&job.id);
+    }
+
+    /// Holds the job and asks both sides how to handle existing files
+    /// (`docs/shares.md#policy`): `ConflictReport`s and `JobPending` to the sender, a
+    /// `ConflictAsked` event here. The first answer wins ([`Link::decide`]).
+    async fn ask_conflicts(&mut self, id: JobId, ask: Ask) {
+        let first = !self.conflict_asks.contains_key(&id);
+        self.conflict_asks.insert(id, ask.allowed.clone());
+        if !first {
+            // Asked in this session already: remind the sender only.
+            self.send(ControlMessage::JobPending {
+                job_id: id,
+                reason: PendingReason::AwaitingConflictDecision,
+            })
+            .await;
+            return;
+        }
+        tracing::info!(%id, conflicts = ask.conflicts.len(), "asking how to handle existing files");
+        let count = ask.conflicts.len() as u32;
+        let chunks: Vec<Vec<localdrop_protocol::Conflict>> = if ask.conflicts.is_empty() {
+            vec![Vec::new()]
+        } else {
+            ask.conflicts
+                .chunks(CONFLICTS_PER_REPORT)
+                .map(<[_]>::to_vec)
+                .collect()
+        };
+        let n = chunks.len();
+        for (i, conflicts) in chunks.into_iter().enumerate() {
+            self.send(ControlMessage::ConflictReport {
+                job_id: id,
+                conflicts,
+                allowed_modes: ask.allowed.clone(),
+                removes_total: ask.removes_total,
+                removes: ask.removes.clone(),
+                last: i + 1 == n,
+            })
+            .await;
+        }
+        self.send(ControlMessage::JobPending {
+            job_id: id,
+            reason: PendingReason::AwaitingConflictDecision,
+        })
+        .await;
+        self.shared
+            .set_job_state(&id, JobState::AwaitingConflictDecision);
+        self.shared.emit(NodeEvent::ConflictAsked {
+            id,
+            conflicts: count,
+            allowed_modes: ask.allowed,
+            removes_total: ask.removes_total,
+            removes: ask.removes,
+        });
+    }
+
+    /// Owner: a conflict decision from either side. The first valid one wins; later
+    /// ones are ignored. `None` cancels the job.
+    async fn decide(&mut self, id: JobId, mode: Option<ConflictMode>, from_peer: bool) {
+        let waiting = self
+            .job(&id)
+            .is_some_and(|j| j.state == JobState::AwaitingConflictDecision);
+        if !waiting {
+            return;
+        }
+        let Some(mode) = mode else {
+            self.cancel_local(id);
+            if !from_peer {
+                self.send(ControlMessage::JobCancel { job_id: id }).await;
+            }
+            self.shared.set_job_state(&id, JobState::Cancelled);
+            self.shared.emit(NodeEvent::DecisionMade { id });
+            return;
+        };
+        let allowed = self
+            .conflict_asks
+            .get(&id)
+            .is_some_and(|a| a.contains(&mode));
+        if !allowed {
+            tracing::info!(%id, ?mode, "conflict mode not allowed; still waiting");
+            return;
+        }
+        tracing::info!(%id, ?mode, from_peer, "conflict decided");
+        self.conflict_asks.remove(&id);
+        self.shared
+            .update_recv(&id, |st| st.conflict_mode = Some(mode));
+        self.shared.emit(NodeEvent::DecisionMade { id });
+        self.accept(id).await;
     }
 
     /// `Some((free, needed))` if the destination can't take `needed` more bytes and
@@ -1162,6 +1314,18 @@ impl Link {
             })
             .unwrap_or_default();
         delete_later(gone);
+        // Replaced old versions that go to the trash (the share deletes to the trash).
+        if !out.to_trash.is_empty() {
+            let to_trash = out.to_trash.clone();
+            tokio::task::spawn_blocking(move || {
+                for p in to_trash {
+                    if let Err(e) = localdrop_fs::delete(&p, localdrop_protocol::DeleteMode::Trash)
+                    {
+                        tracing::warn!(path = %p.display(), "can't move to the trash: {e}");
+                    }
+                }
+            });
+        }
         tracing::debug!(%id, unit = out.unit, ok = out.ok.len(), failed = failed.len(), "unit received");
         // Before `UnitDone`, so the sender knows where to continue those files.
         for (file_index, segment) in resend {
@@ -1196,6 +1360,41 @@ impl Link {
         }
     }
 
+    /// `Mirror`: removes what is in the job's folder but not in the upload, the way the
+    /// share deletes (trash or for good), before `JobDone`.
+    async fn mirror(&self, job: &Job, root: PathBuf) {
+        let shares = self
+            .shared
+            .settings
+            .lock()
+            .expect("poisoned")
+            .shares
+            .clone();
+        let Ok(Some(target)) = crate::uploads::upload_target(&shares, &self.peer, &job.destination)
+        else {
+            return;
+        };
+        let keep: HashSet<String> = job
+            .entries
+            .iter()
+            .filter_map(|e| crate::uploads::rel_of(&e.manifest.path))
+            .collect();
+        let id = job.id;
+        let _ = tokio::task::spawn_blocking(move || {
+            for rel in crate::uploads::mirror_extras(&root, &keep) {
+                let Ok(abs) = localdrop_fs::resolve(&root, &rel) else {
+                    continue;
+                };
+                let mode = target.delete_mode(&abs);
+                match localdrop_fs::delete(&abs, mode) {
+                    Ok(()) => tracing::info!(%id, path = %rel, ?mode, "removed (mirror)"),
+                    Err(e) => tracing::warn!(%id, path = %rel, "can't remove (mirror): {e}"),
+                }
+            }
+        })
+        .await;
+    }
+
     /// Sends `JobDone` once every file has an outcome. Returns whether it did.
     async fn check_done(&mut self, id: JobId) -> bool {
         let Some(job) = self.job(&id) else {
@@ -1203,12 +1402,20 @@ impl Link {
         };
         let seg_len = self.limits.segment_len.max(1);
         let state = self.shared.store.receiver_state(&id).ok().flatten();
-        let Some((errors, bytes)) = state
+        let Some((errors, bytes, mirror_root)) = state
             .filter(|st| st.accepted && all_settled(st, &job))
-            .map(|st| (with_errors(&st), received_bytes(&st, &job, seg_len)))
+            .map(|st| {
+                let mirror = (st.conflict_mode == Some(ConflictMode::Mirror))
+                    .then(|| st.root.clone())
+                    .flatten();
+                (with_errors(&st), received_bytes(&st, &job, seg_len), mirror)
+            })
         else {
             return false;
         };
+        if let Some(root) = mirror_root {
+            self.mirror(&job, root).await;
+        }
         self.plans.lock().expect("poisoned").remove(&id);
         self.reported.remove(&id);
         self.speeds.remove(&id);
@@ -1295,6 +1502,13 @@ impl Link {
                     self.offered = None;
                 }
                 self.held.remove(&job_id);
+                if self
+                    .job(&job_id)
+                    .is_some_and(|j| j.state == JobState::AwaitingConflictDecision)
+                {
+                    // Decided (by either side): close the dialog here.
+                    self.shared.emit(NodeEvent::DecisionMade { id: job_id });
+                }
                 // With a unit of this job in flight its plan is still right (an accept
                 // that crossed it); otherwise plan from what the receiver says.
                 let busy = self.in_flight.as_ref().is_some_and(|f| f.job == job_id);
@@ -1445,7 +1659,54 @@ impl Link {
                 self.pump().await;
             }
 
-            // Not part of M3a: conflicts (M4) and per-segment re-sends (M3b).
+            // Conflicts (M4b). Owner: a decision from the sender.
+            ControlMessage::ConflictDecision { job_id, mode } => {
+                if self
+                    .job(&job_id)
+                    .is_some_and(|j| j.direction == Direction::Incoming)
+                {
+                    self.decide(job_id, Some(mode), true).await;
+                }
+            }
+            // Sender: the owner asks; the dialog opens here too.
+            ControlMessage::ConflictReport {
+                job_id,
+                conflicts,
+                allowed_modes,
+                removes_total,
+                removes,
+                last,
+            } => {
+                let is_ours = self
+                    .job(&job_id)
+                    .is_some_and(|j| j.direction == Direction::Outgoing);
+                if is_ours {
+                    let r = self.conflict_reports.entry(job_id).or_default();
+                    r.0 += conflicts.len() as u32;
+                    r.1 = allowed_modes;
+                    r.2 = removes_total;
+                    r.3 = removes;
+                    if last {
+                        let (count, allowed, total, removes) =
+                            self.conflict_reports.remove(&job_id).unwrap_or_default();
+                        if self.offered == Some(job_id) {
+                            self.offered = None;
+                        }
+                        self.held.insert(job_id);
+                        self.shared
+                            .set_job_state(&job_id, JobState::AwaitingConflictDecision);
+                        self.shared.emit(NodeEvent::ConflictAsked {
+                            id: job_id,
+                            conflicts: count,
+                            allowed_modes: allowed,
+                            removes_total: total,
+                            removes,
+                        });
+                    }
+                }
+            }
+
+            // Not handled: retrying files with `FileRetry` (a retry offers the job again).
             other => {
                 tracing::debug!(peer = %self.peer, "control message not handled yet: {other:?}");
             }
@@ -1509,6 +1770,28 @@ impl Link {
                 }
                 _ => self.pump().await,
             },
+            LinkCmd::Conflict(id, mode) => {
+                let outgoing = self
+                    .job(&id)
+                    .is_some_and(|j| j.direction == Direction::Outgoing);
+                if !outgoing {
+                    self.decide(id, mode, false).await;
+                    return;
+                }
+                // Sender: pass the answer on; the owner confirms with `JobAccept`.
+                match mode {
+                    Some(mode) => {
+                        self.send(ControlMessage::ConflictDecision { job_id: id, mode })
+                            .await
+                    }
+                    None => {
+                        self.cancel_local(id);
+                        self.send(ControlMessage::JobCancel { job_id: id }).await;
+                        self.shared.set_job_state(&id, JobState::Cancelled);
+                        self.shared.emit(NodeEvent::DecisionMade { id });
+                    }
+                }
+            }
             LinkCmd::Answer(id, accept) => {
                 self.asked.remove(&id);
                 let waiting = self
@@ -1704,34 +1987,55 @@ fn target_path(root: &Path, rel: &str) -> Option<PathBuf> {
     sanitize_file_name(rel).map(|parts| parts.iter().fold(root.to_owned(), |p, c| p.join(c)))
 }
 
+/// Existing files to ask about (`ConflictReport`).
+struct Ask {
+    conflicts: Vec<localdrop_protocol::Conflict>,
+    allowed: Vec<ConflictMode>,
+    removes_total: u32,
+    removes: Vec<String>,
+}
+
 /// What [`prepare`] found out.
 struct Prepared {
     root: PathBuf,
     skip: Vec<u32>,
     resume_point: Option<ResumePoint>,
     resume: HashMap<u32, Resumable>,
-    /// Bytes on disk already (finished files and verified parts).
+    /// Where each file still to come goes, and what it does to a file already there.
+    targets: HashMap<u32, (PathBuf, Existing)>,
+    /// Bytes on disk already (finished, kept and verified parts).
     received: u64,
     /// Bytes still to write.
     needed: u64,
     /// Something was received already (low space pauses instead of rejecting).
     started: bool,
+    /// Conflicts with no decided mode: ask before accepting.
+    ask: Option<Ask>,
 }
 
 /// Chooses (once) the job's root folder, creates its folders and works out what is
 /// there already. Of the partly written files, one (the protocol has one resume point)
 /// continues if its temp file is still there and long enough; the others are deleted
 /// and start over.
+///
+/// For an upload into a share every target is resolved safely inside the share with
+/// upload permission (any refusal fails the job with `PermissionDenied`); identical
+/// files are kept, other existing files are conflicts. The share's policy may decide
+/// the mode (`Auto`); otherwise `ask` is set until a decision is made.
 fn prepare(
     st: &mut ReceiverState,
     job: &Job,
     cfg: &ReceiveConfig,
     seg_len: u64,
+    upload: Option<&crate::uploads::UploadTarget>,
 ) -> Result<Prepared> {
+    use crate::uploads::{Found, allowed_modes, compare, mirror_extras, rel_of};
     let manifest: Vec<&ManifestEntry> = job.entries.iter().map(|e| &e.manifest).collect();
-    let root = match &st.root {
-        Some(r) => r.clone(),
-        None => {
+    let denied = |_: localdrop_fs::FsError| Error::PermissionDenied;
+    let root = match (&st.root, upload) {
+        (Some(r), _) => r.clone(),
+        (None, Some(u)) => u.root.clone(),
+        (None, None) => {
             let base = if job.deferred {
                 cfg.deferred_inbox_dir
                     .clone()
@@ -1744,33 +2048,108 @@ fn prepare(
                 .iter()
                 .filter_map(|e| sanitize_file_name(&e.path).and_then(|p| p.into_iter().next()))
                 .collect();
-            let root = if cfg.job_subfolder && tops.len() > 1 {
+            if cfg.job_subfolder && tops.len() > 1 {
                 let name = sanitize_file_name(&job.name)
                     .map_or_else(|| "LocalDrop".to_owned(), |p| p.join(" "));
                 new_folder(&base.join(name))?
             } else {
                 base
-            };
-            st.root = Some(root.clone());
-            root
+            }
         }
     };
+    st.root = Some(root.clone());
     std::fs::create_dir_all(&root)?;
+    let target_of = |path: &str| -> Result<PathBuf> {
+        match upload {
+            Some(u) => u.target(path).map_err(denied),
+            None => target_path(&root, path).ok_or(Error::PermissionDenied),
+        }
+    };
     for e in manifest.iter().filter(|e| e.kind == EntryKind::Dir) {
-        if let Some(dir) = target_path(&root, &e.path) {
-            if let Err(err) = std::fs::create_dir_all(&dir) {
-                tracing::debug!(dir = %dir.display(), "can't create the folder: {err}");
-            }
+        let dir = target_of(&e.path)?;
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            tracing::debug!(dir = %dir.display(), "can't create the folder: {err}");
         }
     }
     st.accepted = true;
-    let settled = settled(st);
+
+    // Uploads: what is there already.
+    let mut conflicts = Vec::new();
+    let mut targets = HashMap::new();
+    let open = |st: &ReceiverState| {
+        let s = settled(st);
+        manifest
+            .iter()
+            .filter(|e| e.kind == EntryKind::File && !s.contains(&e.index))
+            .map(|e| (e.index, e.path.clone(), e.size, e.mtime_unix_ms))
+            .collect::<Vec<_>>()
+    };
+    for (index, path, size, mtime) in open(st) {
+        let abs = target_of(&path)?;
+        if upload.is_some() {
+            match compare(index, &abs, size, mtime) {
+                Found::New => {}
+                Found::Identical => {
+                    st.kept.insert(index);
+                    continue;
+                }
+                Found::Conflict(c) => conflicts.push(c),
+            }
+        }
+        targets.insert(index, (abs, Existing::KeepBoth));
+    }
+    let mut ask = None;
+    if let Some(u) = upload {
+        let allowed = allowed_modes(&u.perms);
+        if st.conflict_mode.is_none() {
+            if let localdrop_fs::ConflictPolicy::Auto(m) = u.policy {
+                if allowed.contains(&m) {
+                    st.conflict_mode = Some(m);
+                }
+            }
+        }
+        let keep: HashSet<String> = manifest.iter().filter_map(|e| rel_of(&e.path)).collect();
+        match st.conflict_mode {
+            None if !conflicts.is_empty() => {
+                let extras = if allowed.contains(&ConflictMode::Mirror) {
+                    mirror_extras(&root, &keep)
+                } else {
+                    Vec::new()
+                };
+                ask = Some(Ask {
+                    conflicts: conflicts.clone(),
+                    allowed,
+                    removes_total: extras.len() as u32,
+                    removes: extras
+                        .into_iter()
+                        .take(crate::uploads::REMOVES_SHOWN)
+                        .collect(),
+                });
+            }
+            Some(ConflictMode::KeepExisting) => {
+                for c in &conflicts {
+                    st.kept.insert(c.index);
+                    targets.remove(&c.index);
+                }
+            }
+            Some(mode) => {
+                for c in &conflicts {
+                    if let Some((abs, existing)) = targets.get_mut(&c.index) {
+                        *existing = u.existing(mode, abs, job.id, job.created_unix);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    let settled_now = settled(st);
     let mut keep: Option<(u32, PartialFile)> = None;
     for (index, p) in std::mem::take(&mut st.partial) {
         let size = manifest.get(index as usize).map_or(0, |e| e.size);
         let have = p.segments.len() as u64;
         let usable = keep.is_none()
-            && !settled.contains(&index)
+            && !settled_now.contains(&index)
             && have > 0
             && have < size.div_ceil(seg_len)
             && std::fs::metadata(&p.temp).is_ok_and(|m| m.len() >= have * seg_len);
@@ -1783,6 +2162,11 @@ fn prepare(
     let mut resume = HashMap::new();
     let mut resume_point = None;
     if let Some((index, p)) = keep {
+        if let Some(e) = manifest.get(index as usize) {
+            targets
+                .entry(index)
+                .or_insert((target_of(&e.path)?, Existing::KeepBoth));
+        }
         resume_point = Some(ResumePoint {
             unit: 0,
             file_index: index,
@@ -1797,16 +2181,18 @@ fn prepare(
         );
         st.partial.insert(index, p);
     }
-    let mut skip: Vec<u32> = settled.into_iter().collect();
+    let mut skip: Vec<u32> = settled(st).into_iter().collect();
     skip.sort_unstable();
     Ok(Prepared {
         root,
         skip,
         resume_point,
         resume,
+        targets,
         received: received_bytes(st, job, seg_len),
         needed: remaining_bytes(st, job, seg_len),
         started: !st.done.is_empty() || !st.partial.is_empty(),
+        ask,
     })
 }
 

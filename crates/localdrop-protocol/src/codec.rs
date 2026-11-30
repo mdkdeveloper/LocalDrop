@@ -118,6 +118,8 @@ mod tests {
                     existing_mtime_unix_ms: 4,
                 }],
                 allowed_modes: vec![ConflictMode::KeepExisting, ConflictMode::ReplaceWithBackup],
+                removes_total: 37,
+                removes: vec!["old/a.txt".into()],
                 last: true,
             },
             ControlMessage::ConflictDecision {

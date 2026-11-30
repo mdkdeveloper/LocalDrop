@@ -125,6 +125,9 @@ the owner compares the job manifest with what is on disk before any data is sent
 
 Modes that need `delete` are not offered when `delete = Deny`.
 
+`Mirror` replaces the folders the upload brings: uploading `proj/` into a share's root
+makes `proj/` an exact copy and leaves everything next to it alone.
+
 #### Confirming `Mirror`
 
 Choosing *Replace the whole folder* in the conflict dialog opens a second confirm

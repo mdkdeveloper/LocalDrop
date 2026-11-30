@@ -19,7 +19,8 @@ pub mod send;
 
 pub use plan::{Limits, Unit, plan_units, resume_unit};
 pub use recv::{
-    Checkpoint, ReceivePlan, Resumable, TargetFile, UnitOutcome, read_unit_header, receive_unit,
+    Checkpoint, Existing, ReceivePlan, Resumable, TargetFile, UnitOutcome, read_unit_header,
+    receive_unit,
 };
 pub use send::{SourceFile, send_unit};
 

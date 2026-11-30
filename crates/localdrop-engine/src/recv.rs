@@ -37,6 +37,27 @@ pub struct TargetFile {
     pub mtime_unix_ms: i64,
     /// Set the executable bit (Unix).
     pub executable: bool,
+    /// What to do if something is at `path` when the file is placed.
+    pub existing: Existing,
+}
+
+/// How an incoming file treats a file already at its target (`docs/receiving.md`,
+/// "Interaction with conflict modes").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Existing {
+    /// Never replace: the incoming file becomes `name (n).ext` (inbox, new files).
+    #[default]
+    KeepBoth,
+    /// Replace it atomically. With `keep_old_at`, the old version is first given a
+    /// second name there (a hard link, or a copy where links don't work), so there is
+    /// no moment without either version; `trash_old` then hands that second name to
+    /// the caller to move to the trash ([`UnitOutcome::to_trash`]).
+    Replace {
+        /// Where the old version is kept (backup set, or a holding place for the trash).
+        keep_old_at: Option<PathBuf>,
+        /// The kept old version goes to the trash afterwards.
+        trash_old: bool,
+    },
 }
 
 /// A partly written file the receiver can continue.
@@ -91,6 +112,8 @@ pub struct UnitOutcome {
     /// Failed files (hash mismatch) whose verified start is kept: send them again from
     /// this segment (`SegmentFailed`).
     pub kept: Vec<(u32, u64)>,
+    /// Replaced old versions to move to the trash (`Existing::Replace{trash_old}`).
+    pub to_trash: Vec<PathBuf>,
 }
 
 /// Reads the first frame of a unit data stream.
@@ -433,8 +456,17 @@ impl Writer {
         // One after another: NTFS serializes changes to a folder anyway.
         for (index, temp, sync) in synced {
             let target = &self.plan.files[&index];
-            match sync.and_then(|()| place(&temp, &target.path)) {
-                Ok(path) => {
+            let placed = sync.and_then(|()| match &target.existing {
+                Existing::KeepBoth => place(&temp, &target.path).map(|p| (p, None)),
+                Existing::Replace {
+                    keep_old_at,
+                    trash_old,
+                } => replace(&temp, &target.path, keep_old_at.as_deref())
+                    .map(|kept| (target.path.clone(), kept.filter(|_| *trash_old))),
+            });
+            match placed {
+                Ok((path, trash)) => {
+                    self.outcome.to_trash.extend(trash);
                     if let Some(parent) = path.parent() {
                         if !dirs.iter().any(|d: &PathBuf| d == parent) {
                             dirs.push(parent.to_owned());
@@ -445,10 +477,12 @@ impl Writer {
                 Err(err) => {
                     tracing::warn!(path = %target.path.display(), "can't finish the file: {err}");
                     let _ = fs::remove_file(&temp);
-                    self.outcome.failed.push(FailedFile {
-                        index,
-                        reason: FileFailReason::WriteError,
-                    });
+                    let reason = if err.kind() == ErrorKind::PermissionDenied {
+                        FileFailReason::TargetLocked
+                    } else {
+                        FileFailReason::WriteError
+                    };
+                    self.outcome.failed.push(FailedFile { index, reason });
                 }
             }
         }
@@ -659,6 +693,46 @@ fn place(temp: &Path, target: &Path) -> std::io::Result<PathBuf> {
         }
     }
     Err(ErrorKind::AlreadyExists.into())
+}
+
+/// Puts `temp` at `target`, replacing what is there. If `keep_old_at` is given and a
+/// file is at `target`, it gets that second name first (hard link, or a copy on file
+/// systems without links), so a crash at any point leaves the old version, the new one
+/// or both, never neither. Returns where the old version was kept, if anything was
+/// there. A target held open by another program (Windows) is retried for ~5 s.
+fn replace(
+    temp: &Path,
+    target: &Path,
+    keep_old_at: Option<&Path>,
+) -> std::io::Result<Option<PathBuf>> {
+    let mut kept = None;
+    if let (Some(keep), Ok(meta)) = (keep_old_at, fs::symlink_metadata(target)) {
+        if meta.is_file() {
+            if let Some(dir) = keep.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            match fs::hard_link(target, keep) {
+                Ok(()) => {}
+                // Kept already by an earlier attempt of the same job.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(_) => {
+                    fs::copy(target, keep)?;
+                }
+            }
+            kept = Some(keep.to_owned());
+        }
+    }
+    let mut tries = 0;
+    loop {
+        match fs::rename(temp, target) {
+            Ok(()) => return Ok(kept),
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && tries < 25 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Like [`place`], reserving the name with an exclusive create, then renaming over it.

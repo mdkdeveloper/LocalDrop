@@ -137,15 +137,22 @@ variant is used; if a file appeared meanwhile, it is handled as a late conflict
 |---|---|---|
 | New file / `KeepExisting` | rename no-replace | — |
 | `ReplaceConflicting` (delete = Permanent) | rename with replace (atomic) | — |
-| `ReplaceConflicting` (delete = Trash) | move old to trash, then rename | journal |
-| `ReplaceWithBackup` | move old to backup set, then rename | journal |
-| `Mirror` | as above per file; after `JobDone`, remove files not in the manifest | journal |
+| `ReplaceConflicting` (delete = Trash) | hard-link old into `.localdrop/trash-pending/<job>/`, rename with replace, then move that link to the trash | — (see below) |
+| `ReplaceWithBackup` | hard-link old into the backup set, then rename with replace | — (see below) |
+| `Mirror` | as above per file; before `JobDone`, remove what the upload's folders hold that the manifest doesn't | — |
 | "keep both" (inbox) | rename no-replace to `name (n).ext` | — |
 
-Moving the old file away and renaming the new one into place are two steps. Before them
-the receiver appends an intent to the **job journal** (`backup old → path`, `rename tmp →
-target`); on startup an unfinished journal is completed or rolled back, so a crash
-never loses both versions.
+*Implemented (M4b) without a journal:* instead of moving the old file away and then
+renaming the new one into place (two steps, with a moment where the target is missing),
+the old version first gets a **second name** (a hard link: same volume, instant, no
+copy; a copy on file systems without links), and then the new file replaces the target
+in one atomic rename. A crash leaves the old version, the new one or both, never
+neither: before the rename the target is untouched and the extra link is just an early
+backup; after it the old version is in the backup set or the holding place. An
+unfinished trash hand-off leaves a file in `.localdrop/trash-pending/`, which is hidden
+from peers. `Mirror` removals happen once all files are placed. `Mirror` only looks
+inside the folders the upload brings: uploading `proj/` into a share's root replaces
+`proj/`, not the whole share.
 
 ## Locked targets (mainly Windows)
 

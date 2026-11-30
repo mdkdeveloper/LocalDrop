@@ -19,6 +19,7 @@ mod network;
 mod requests;
 pub mod settings;
 mod transfers;
+mod uploads;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -683,6 +684,8 @@ impl Node {
                 size: m.size,
                 state: if st.done.contains_key(&m.index) {
                     FileState::Done
+                } else if st.kept.contains(&m.index) {
+                    FileState::Kept
                 } else if let Some(r) = st.failed.get(&m.index) {
                     FileState::Failed(*r)
                 } else if let Some(r) = st.skipped.get(&m.index) {
@@ -712,9 +715,18 @@ impl Node {
         Ok(())
     }
 
-    /// Answers a conflict dialog; `None` cancels the job. (M4)
-    pub fn answer_conflict(&self, _id: JobId, _mode: Option<ConflictMode>) -> Result<()> {
-        Err(Error::NotImplemented("conflicts"))
+    /// Answers a conflict dialog (sender or owner; the first answer wins). `None`
+    /// cancels the job.
+    pub fn answer_conflict(&self, id: JobId, mode: Option<ConflictMode>) -> Result<()> {
+        let job = self.store.job(&id)?.ok_or(Error::NotFound)?;
+        if job.state != JobState::AwaitingConflictDecision {
+            return Err(Error::InvalidState);
+        }
+        if !self.shared.is_connected(&job.peer) {
+            return Err(Error::Transport("the device is not connected".into()));
+        }
+        self.shared.link_cmd(&job.peer, LinkCmd::Conflict(id, mode));
+        Ok(())
     }
 
     /// Answers the "files changed" question for a queued job. (M5)
