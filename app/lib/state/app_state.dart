@@ -160,6 +160,16 @@ class AppState extends ChangeNotifier {
   Future<void> jobAction(String id, JobAction action) =>
       _run(() => node.jobAction(id, action));
 
+  /// Shows [message] like a failed command.
+  void reportError(String message) {
+    lastError = message;
+    notifyListeners();
+  }
+
+  /// Sends files or folders to [device]; errors land in [lastError].
+  Future<void> send(String device, List<String> paths) =>
+      _run(() => node.send(device, paths));
+
   Future<void> answerRequest(
     String id, {
     required bool accept,

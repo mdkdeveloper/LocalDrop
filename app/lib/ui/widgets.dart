@@ -5,6 +5,7 @@ import '../node/models.dart';
 import '../theme/theme.dart';
 import 'dialogs.dart';
 import 'format.dart';
+import 'job_details.dart';
 
 /// Small coloured dot: online (success) or offline (faint).
 class StatusDot extends StatelessWidget {
@@ -259,7 +260,7 @@ class JobTile extends StatelessWidget {
     final decision = s.decisions.where((d) => d.jobId == job.id).firstOrNull;
 
     return InkWell(
-      onTap: () => showJobMenu(context, job),
+      onTap: () => openJobDetails(context, job.id),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(

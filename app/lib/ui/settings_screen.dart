@@ -1,3 +1,4 @@
+import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
@@ -131,8 +132,10 @@ class _PhoneList extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 12),
+        const ReceiveFolderSection(),
+        const SizedBox(height: 12),
         Text(
-          'Receive folders and notifications come with later milestones.',
+          'Notifications and more settings come with later milestones.',
           style: t.bodySmall,
         ),
       ],
@@ -174,29 +177,97 @@ class _GeneralTab extends StatelessWidget {
       ];
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        children: box.maxWidth >= 860
-            ? [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: group,
+        children: [
+          ...box.maxWidth >= 860
+              ? [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: group,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 24),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: device,
+                      const SizedBox(width: 24),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: device,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-              ]
-            : [...group, ...device],
+                    ],
+                  ),
+                ]
+              : [...group, ...device],
+          const SectionLabel('Receiving'),
+          const ReceiveFolderSection(),
+        ],
       );
     },
   );
+}
+
+/// Where received files land (*Settings › General › Receiving*, `d-general`).
+class ReceiveFolderSection extends StatefulWidget {
+  const ReceiveFolderSection({super.key});
+
+  @override
+  State<ReceiveFolderSection> createState() => _ReceiveFolderSectionState();
+}
+
+class _ReceiveFolderSectionState extends State<ReceiveFolderSection> {
+  String? _dir;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_dir == null) _load();
+  }
+
+  Future<void> _load() async {
+    final dir = await AppScope.of(context).node.inboxDir();
+    if (mounted) setState(() => _dir = dir);
+  }
+
+  Future<void> _change() async {
+    final s = AppScope.of(context);
+    final String? dir;
+    try {
+      dir = await getDirectoryPath(
+        initialDirectory: _dir,
+        confirmButtonText: 'Use this folder',
+      );
+    } on UnimplementedError {
+      s.reportError("This platform can't pick folders here.");
+      return;
+    }
+    if (dir == null) return;
+    try {
+      await s.node.setInboxDir(dir);
+      if (mounted) setState(() => _dir = dir);
+    } catch (e) {
+      s.reportError(e is StateError ? e.message : '$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final c = context.ld;
+    return GroupCard(
+      children: [
+        ListTile(
+          key: const Key('receive-folder'),
+          leading: Icon(Icons.inbox_outlined, color: c.mute),
+          title: const Text('Receive folder'),
+          subtitle: Text(_dir ?? '…', style: t.bodySmall),
+          trailing: TextButton(
+            onPressed: _change,
+            child: const Text('Change…'),
+          ),
+        ),
+      ],
+    );
+  }
 }

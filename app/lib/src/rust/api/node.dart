@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `destination`, `device_id`, `event`, `job_id`, `job_state`, `new`, `on_rt`, `parse_network_key`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`, `from`
 
 /// The per-user state folder (`$LOCALDROP_HOME` or the platform default).
 String defaultHome() => RustLib.instance.api.crateApiNodeDefaultHome();
@@ -34,7 +34,7 @@ Future<GroupInfoDto> joinGroup({
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<LdNode>>
 abstract class LdNode implements RustOpaqueInterface {
-  /// Accept / decline an incoming job (needs the transfer engine, M3).
+  /// Accept / decline an incoming job; `always` accepts this device without asking.
   void answerRequest({
     required String id,
     required bool accept,
@@ -73,7 +73,13 @@ abstract class LdNode implements RustOpaqueInterface {
 
   GroupInfoDto groupInfo();
 
+  /// Where received files land.
+  String inboxDir();
+
   void jobAction({required String id, required JobActionDto action});
+
+  /// The files of a job and how each one went (transfer details).
+  List<FileDto> jobFiles({required String id});
 
   List<JobDto> jobs();
 
@@ -98,6 +104,11 @@ abstract class LdNode implements RustOpaqueInterface {
 
   void renameNetwork({required String key, required String label});
 
+  /// Sends files and folders to a device's inbox: live if it is online, otherwise
+  /// queued until it is. Returns the job id. Scanning a big folder takes a moment, so
+  /// it runs off the UI thread.
+  Future<String> send({required String device, required List<String> paths});
+
   /// `None` = like the app default.
   void setDeviceAccept({required String device, AcceptPolicyDto? policy});
 
@@ -106,6 +117,8 @@ abstract class LdNode implements RustOpaqueInterface {
   Future<void> setDiscovery({required bool on_});
 
   Future<void> setFixedPort({required int port});
+
+  void setInboxDir({required String dir});
 
   Future<void> setNetworkSettings({required NetworkSettingsDto settings});
 
@@ -283,6 +296,45 @@ enum EventKind {
   /// A newer event this app version doesn't know; ignore it.
   other,
 }
+
+/// One file in the transfer details. `reason` is empty, or why it failed or was skipped:
+/// `corrupted`, `locked`, `write`, `changed`, `missing`, `read`.
+class FileDto {
+  final int index;
+  final String path;
+  final BigInt size;
+  final FileStateDto state;
+  final String reason;
+
+  const FileDto({
+    required this.index,
+    required this.path,
+    required this.size,
+    required this.state,
+    required this.reason,
+  });
+
+  @override
+  int get hashCode =>
+      index.hashCode ^
+      path.hashCode ^
+      size.hashCode ^
+      state.hashCode ^
+      reason.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FileDto &&
+          runtimeType == other.runtimeType &&
+          index == other.index &&
+          path == other.path &&
+          size == other.size &&
+          state == other.state &&
+          reason == other.reason;
+}
+
+enum FileStateDto { waiting, done, failed, skipped }
 
 class GroupInfoDto {
   final String name;

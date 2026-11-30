@@ -80,15 +80,40 @@ void main() {
     expect(find.byType(NavigationBar), findsOneWidget);
     await tester.ensureVisible(find.text('Project files'));
     await tester.pumpAndSettle();
+    // A job opens its details; ⋮ there opens the menu sheet.
     await tester.tap(find.text('Project files'));
     await tester.pumpAndSettle();
-    expect(find.text('Pause'), findsOneWidget);
+    expect(find.text('file 1.jpg'), findsWidgets);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('Show details'), findsNothing);
     await tester.tap(find.text('Pause'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Files'));
     await tester.pumpAndSettle();
     expect(find.text('Devices'), findsOneWidget);
     expect(find.text('Known · offline'.toUpperCase()), findsOneWidget);
+  });
+
+  testWidgets('desktop: send files to a device and see them in the queue', (
+    tester,
+  ) async {
+    final state = await pumpApp(tester, size: const Size(1280, 800));
+    await join(tester);
+    await tester.tap(find.text('Decline'));
+    await tester.pumpAndSettle();
+
+    final id = await state.node.send(FakeIds.laptop, [
+      'C:/Users/me/Pictures/cat.jpg',
+    ]);
+    await tester.pumpAndSettle();
+    expect(state.jobs[id]!.name, 'cat.jpg');
+    expect(state.jobs[id]!.direction, Direction.outgoing);
+    final files = await state.node.jobFiles(id);
+    expect(files, hasLength(3));
+    expect(files.first.path, startsWith('cat.jpg/'));
   });
 }

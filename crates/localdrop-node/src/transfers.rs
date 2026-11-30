@@ -53,6 +53,8 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const SPACE_MARGIN_MIN: u64 = 1024 * 1024 * 1024;
 /// How often a job paused for low space checks again.
 pub(crate) const LOW_SPACE_RECHECK: Duration = Duration::from_secs(30);
+/// How long an incoming request waits for the user (`ACCEPT_TIMEOUT`).
+pub(crate) const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// A request to the task serving one device.
 #[derive(Debug)]
@@ -221,6 +223,36 @@ impl Shared {
         }
     }
 
+    /// *Retry failed*: forgets the failures, reads the current size and time of those
+    /// files (a changed file is sent as it is now) and puts the job back in the queue.
+    /// Offered again, the receiver gives the failed files another chance and skips the
+    /// ones it has.
+    pub(crate) fn prepare_retry(&self, job: &Job) -> localdrop_core::Result<()> {
+        let st = self.store.receiver_state(&job.id)?.unwrap_or_default();
+        let retry: HashSet<u32> = st.failed.keys().chain(st.skipped.keys()).copied().collect();
+        self.update_recv(&job.id, |st| {
+            st.failed.clear();
+            st.skipped.clear();
+            st.attempts.clear();
+        });
+        self.store.update_job(&job.id, &mut |j| {
+            for e in &mut j.entries {
+                if !retry.contains(&e.manifest.index) {
+                    continue;
+                }
+                if let Some(meta) = e
+                    .local_path
+                    .as_ref()
+                    .and_then(|p| std::fs::metadata(p).ok())
+                {
+                    e.manifest.size = meta.len();
+                    e.manifest.mtime_unix_ms = localdrop_engine::send::file_mtime_ms(&meta);
+                }
+            }
+            j.total_bytes = j.entries.iter().map(|e| e.manifest.size).sum();
+        })
+    }
+
     fn set_job_state(&self, id: &JobId, state: JobState) {
         let changed = self
             .store
@@ -307,6 +339,8 @@ struct Link {
     speeds: HashMap<JobId, Speed>,
     /// Incoming jobs paused for low space, and when they were last checked.
     low_space: HashMap<JobId, Instant>,
+    /// Incoming jobs waiting for the user, since when (`ACCEPT_TIMEOUT`).
+    asked: HashMap<JobId, Instant>,
 }
 
 impl Link {
@@ -329,6 +363,7 @@ impl Link {
             reported: HashMap::new(),
             speeds: HashMap::new(),
             low_space: HashMap::new(),
+            asked: HashMap::new(),
         }
     }
 
@@ -520,6 +555,12 @@ impl Link {
         let first = units.len() as u32;
         units.extend(plan_units(&manifest, &skip, &self.limits, first));
         tracing::info!(%id, units = units.len(), skipped = skip.len(), ?resume, "job accepted");
+        if matches!(self.shared.store.receiver_state(&id), Ok(None)) {
+            let _ = self
+                .shared
+                .store
+                .put_receiver_state(&id, &ReceiverState::default());
+        }
         let o = self.out.entry(id).or_insert_with(|| OutJob {
             manifest,
             units: VecDeque::new(),
@@ -537,7 +578,7 @@ impl Link {
         }
     }
 
-    fn unit_done(&mut self, id: JobId, unit: u32, failed: &[FailedFile]) {
+    fn unit_done(&mut self, id: JobId, unit: u32, ok: &[u32], failed: &[FailedFile]) {
         if let Some(f) = &mut self.in_flight {
             if f.job == id && f.unit == unit {
                 f.acked = true;
@@ -550,6 +591,10 @@ impl Link {
         let Some(o) = self.out.get_mut(&id) else {
             return;
         };
+        let ok_paths: Vec<(u32, PathBuf)> = ok
+            .iter()
+            .filter_map(|i| Some((*i, PathBuf::from(&o.manifest.get(*i as usize)?.path))))
+            .collect();
         let mut again = HashSet::new();
         for f in failed {
             let n = o.attempts.entry(f.index).or_insert(1);
@@ -585,6 +630,13 @@ impl Link {
             o.next_unit += units.len() as u32;
             o.units.extend(units);
         }
+        // The sender's own record of each file, for the details screen and history.
+        let failed_for_good: Vec<(u32, FileFailReason)> =
+            o.failed.iter().map(|(i, r)| (*i, *r)).collect();
+        self.shared.update_recv(&id, |st| {
+            st.done.extend(ok_paths);
+            st.failed.extend(failed_for_good);
+        });
     }
 
     fn sent(
@@ -610,6 +662,8 @@ impl Link {
                 if let Some(o) = self.out.get_mut(&id) {
                     o.skipped.extend(skipped.iter().copied());
                 }
+                self.shared
+                    .update_recv(&id, |st| st.skipped.extend(skipped.iter().copied()));
                 skipped
             }
             Err(e) => {
@@ -665,6 +719,7 @@ impl Link {
                     .await;
                 }
                 JobState::AwaitingAccept => {
+                    self.asked.entry(id).or_insert_with(Instant::now);
                     self.send(ControlMessage::JobPending {
                         job_id: id,
                         reason: PendingReason::AwaitingAccept,
@@ -672,6 +727,17 @@ impl Link {
                     .await;
                 }
                 _ => {
+                    self.refresh_manifest(&j, &offer);
+                    // A finished job with errors offered again is *Retry failed* on
+                    // the sender: the failed and skipped files get another chance.
+                    if j.state == JobState::CompletedWithErrors {
+                        self.shared.update_recv(&id, |st| {
+                            st.failed.clear();
+                            st.skipped.clear();
+                            st.attempts.clear();
+                        });
+                        self.shared.set_job_state(&id, JobState::Waiting);
+                    }
                     let st = self.shared.store.receiver_state(&id).ok().flatten();
                     if st.is_none() {
                         let _ = self
@@ -728,6 +794,45 @@ impl Link {
         }
     }
 
+    /// A job offered again may carry new sizes and times for files not received yet
+    /// (the sender re-reads them for *Retry failed*). Paths and kinds must not change.
+    fn refresh_manifest(&self, job: &Job, offer: &Offer) {
+        let same_shape = offer.entries.len() == job.entries.len()
+            && offer
+                .entries
+                .iter()
+                .zip(&job.entries)
+                .all(|(o, e)| o.path == e.manifest.path && o.kind == e.manifest.kind);
+        if !same_shape {
+            tracing::warn!(id = %job.id, "offered again with another manifest; keeping ours");
+            return;
+        }
+        let changed =
+            offer.entries.iter().zip(&job.entries).any(|(o, e)| {
+                o.size != e.manifest.size || o.mtime_unix_ms != e.manifest.mtime_unix_ms
+            });
+        if !changed {
+            return;
+        }
+        let done = self
+            .shared
+            .store
+            .receiver_state(&job.id)
+            .ok()
+            .flatten()
+            .map(|st| st.done.into_keys().collect::<HashSet<_>>())
+            .unwrap_or_default();
+        let _ = self.shared.store.update_job(&job.id, &mut |j| {
+            for (e, o) in j.entries.iter_mut().zip(&offer.entries) {
+                if !done.contains(&o.index) {
+                    e.manifest.size = o.size;
+                    e.manifest.mtime_unix_ms = o.mtime_unix_ms;
+                }
+            }
+            j.total_bytes = j.entries.iter().map(|e| e.manifest.size).sum();
+        });
+    }
+
     async fn apply_policy(&mut self, job: &Job, offer: &Offer) {
         let policy = self
             .shared
@@ -747,6 +852,7 @@ impl Link {
         match policy {
             AcceptPolicy::AutoAccept => self.accept(job.id).await,
             AcceptPolicy::Ask => {
+                self.asked.insert(job.id, Instant::now());
                 self.shared.set_job_state(&job.id, JobState::AwaitingAccept);
                 self.send(ControlMessage::JobPending {
                     job_id: job.id,
@@ -1185,10 +1291,15 @@ impl Link {
                 if let Some(job) = self.job(&job_id) {
                     if job.direction == Direction::Outgoing {
                         tracing::info!(id = %job_id, ?reason, "job rejected");
-                        let state = if reason == RejectReason::NoAnswer {
-                            JobState::NoAnswer
-                        } else {
-                            JobState::Rejected
+                        let state = match reason {
+                            // A deferred job waits for the next connection; it isn't
+                            // offered again in this one (docs/security.md#accept-policy).
+                            RejectReason::NoAnswer if job.deferred => {
+                                self.held.insert(job_id);
+                                JobState::Waiting
+                            }
+                            RejectReason::NoAnswer => JobState::NoAnswer,
+                            _ => JobState::Rejected,
                         };
                         self.shared.set_job_state(&job_id, state);
                     }
@@ -1198,10 +1309,10 @@ impl Link {
             ControlMessage::UnitDone {
                 job_id,
                 unit,
+                files_ok,
                 files_failed,
-                ..
             } => {
-                self.unit_done(job_id, unit, &files_failed);
+                self.unit_done(job_id, unit, &files_ok, &files_failed);
                 self.pump().await;
             }
             ControlMessage::JobDone { job_id } => {
@@ -1334,9 +1445,15 @@ impl Link {
                     self.send(ControlMessage::JobCancel { job_id: id }).await;
                     self.pump().await;
                 }
+                JobAction::OfferAgain | JobAction::RetryFailed => {
+                    self.held.remove(&id);
+                    self.out.remove(&id);
+                    self.pump().await;
+                }
                 _ => self.pump().await,
             },
             LinkCmd::Answer(id, accept) => {
+                self.asked.remove(&id);
                 let waiting = self
                     .job(&id)
                     .is_some_and(|j| j.state == JobState::AwaitingAccept);
@@ -1379,6 +1496,31 @@ impl Link {
     /// Receiver: `Progress` to the sender and `JobProgress` to the UI for every job
     /// whose byte count moved.
     async fn report_progress(&mut self) {
+        // Requests nobody answered in time are declined (`docs/security.md#accept-policy`).
+        let timeout = self.shared.accept_timeout;
+        let expired: Vec<JobId> = self
+            .asked
+            .iter()
+            .filter(|(_, t)| t.elapsed() >= timeout)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            self.asked.remove(&id);
+            if self
+                .job(&id)
+                .is_some_and(|j| j.state == JobState::AwaitingAccept)
+            {
+                tracing::info!(%id, "no answer in time; declining");
+                self.send(ControlMessage::JobReject {
+                    job_id: id,
+                    reason: RejectReason::NoAnswer,
+                })
+                .await;
+                self.shared.emit(NodeEvent::DecisionMade { id });
+                self.shared.set_job_state(&id, JobState::NoAnswer);
+            }
+        }
+
         // Jobs paused for low space look again now and then.
         let recheck = self.shared.low_space_recheck;
         let due: Vec<JobId> = self
@@ -1663,7 +1805,10 @@ mod tests {
 
     /// Queues `sources` from `from` to `to`, like `Node::send`.
     fn send(from: &Arc<Shared>, to: DeviceId, sources: &[PathBuf]) -> JobId {
-        let scanned = manifest::scan(sources).unwrap();
+        enqueue(from, to, manifest::scan(sources).unwrap())
+    }
+
+    fn enqueue(from: &Arc<Shared>, to: DeviceId, scanned: manifest::Scanned) -> JobId {
         let id = JobId::random();
         from.store
             .insert_job(Job {
@@ -1947,5 +2092,85 @@ mod tests {
         // The running job keeps its state (and would keep its own part).
         assert!(b.store.receiver_state(&running).unwrap().is_some());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unanswered_request_times_out_and_can_be_offered_again() {
+        let (a, mut ea, b, mut eb, root) = pair().await;
+        b.recv_cfg.lock().unwrap().accept.default = AcceptPolicy::Ask;
+        fs::write(root.join("f.txt"), b"x").unwrap();
+        let id = send(&a, b.device_id, &[root.join("f.txt")]);
+        next(&mut eb, |e| matches!(e, NodeEvent::IncomingRequest { .. })).await;
+        // Nobody answers (the timeout is 2 s in tests).
+        next(
+            &mut eb,
+            |e| matches!(e, NodeEvent::DecisionMade { id: j } if *j == id),
+        )
+        .await;
+        assert_eq!(finished_or_no_answer(&mut ea, id).await, JobState::NoAnswer);
+
+        // *Offer again now* asks again.
+        a.store.set_state(&id, JobState::Waiting).unwrap();
+        a.link_cmd(&b.device_id, LinkCmd::Action(id, JobAction::OfferAgain));
+        next(
+            &mut eb,
+            |e| matches!(e, NodeEvent::IncomingRequest { id: j, .. } if *j == id),
+        )
+        .await;
+        b.link_cmd(&a.device_id, LinkCmd::Answer(id, true));
+        assert_eq!(finished(&mut ea, id).await, JobState::Completed);
+        a.stop().await;
+        b.stop().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_failed_sends_the_missing_file_once_it_is_back() {
+        let (a, mut ea, b, mut eb, root) = pair().await;
+        let src = root.join("pics");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.jpg"), b"aaa").unwrap();
+        fs::write(src.join("b.jpg"), b"bbb").unwrap();
+        // b.jpg disappears after the job was created.
+        let scanned = manifest::scan(std::slice::from_ref(&src)).unwrap();
+        fs::remove_file(src.join("b.jpg")).unwrap();
+        let id = enqueue(&a, b.device_id, scanned);
+        assert_eq!(finished(&mut ea, id).await, JobState::CompletedWithErrors);
+        assert_eq!(finished(&mut eb, id).await, JobState::CompletedWithErrors);
+        let st = a.store.receiver_state(&id).unwrap().unwrap();
+        assert_eq!(st.skipped.get(&2), Some(&SkipReason::SourceMissing));
+
+        fs::write(src.join("b.jpg"), b"bbb, again and longer").unwrap();
+        let job = a.store.job(&id).unwrap().unwrap();
+        a.prepare_retry(&job).unwrap();
+        a.store.set_state(&id, JobState::Waiting).unwrap();
+        a.link_cmd(&b.device_id, LinkCmd::Action(id, JobAction::RetryFailed));
+        assert_eq!(finished(&mut ea, id).await, JobState::Completed);
+        assert_eq!(finished(&mut eb, id).await, JobState::Completed);
+        assert_eq!(
+            fs::read(root.join("inbox/pics/b.jpg")).unwrap(),
+            b"bbb, again and longer"
+        );
+        assert!(
+            !root.join("inbox/pics/a (1).jpg").exists(),
+            "a.jpg isn't sent twice"
+        );
+        a.stop().await;
+        b.stop().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    async fn finished_or_no_answer(
+        rx: &mut mpsc::UnboundedReceiver<NodeEvent>,
+        job: JobId,
+    ) -> JobState {
+        let e = next(rx, |e| {
+            matches!(e, NodeEvent::JobStateChanged { id, state } if *id == job && (state.is_finished() || *state == JobState::NoAnswer))
+        })
+        .await;
+        let NodeEvent::JobStateChanged { state, .. } = e else {
+            unreachable!()
+        };
+        state
     }
 }

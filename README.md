@@ -20,8 +20,9 @@ Linux and macOS — with no cloud, no account, and no strangers.
 > **Status:** devices of a group find each other on trusted networks (mDNS + UDP
 > broadcast), connect over authenticated QUIC and send files and folders to each other's
 > inbox. Queues and history are kept across restarts, and an interrupted transfer continues
-> at the last verified 64 MiB segment, even after a crash (M3a, M3b). The queue screens
-> come next (M3c). See [docs/roadmap.md](docs/roadmap.md).
+> at the last verified 64 MiB segment, even after a crash. The desktop app sends files
+> and folders, shows the queues with transfer details, and retries failed files (M3).
+> Shares and conflicts come next (M4). See [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 

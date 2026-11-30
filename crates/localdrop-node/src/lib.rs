@@ -25,8 +25,8 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use api::{
-    AcceptAnswer, ConflictMode, Destination, DeviceView, GroupInfo, JobAction, JobView,
-    NetworkTrust, NetworkView, Presence, SendRequest, SourceChangedChoice,
+    AcceptAnswer, ConflictMode, Destination, DeviceView, FileState, FileView, GroupInfo, JobAction,
+    JobView, NetworkTrust, NetworkView, Presence, SendRequest, SourceChangedChoice,
 };
 pub use config::{NodeConfig, OutboxStorage};
 pub use events::NodeEvent;
@@ -35,6 +35,7 @@ use localdrop_core::{
 };
 pub use localdrop_discovery::NetworkKey;
 use localdrop_protocol::{Cursor, DirEntry, SearchHit, ShareInfo};
+pub use localdrop_protocol::{FileFailReason, SkipReason};
 pub use localdrop_store::{Direction, JobState};
 use localdrop_store::{Job, SourceStorage, Store};
 pub use settings::{NetworkSelection, OnNewNetwork, Settings, StateDir};
@@ -667,10 +668,12 @@ impl Node {
                 self.emit(NodeEvent::JobRemoved { id });
                 return Ok(());
             }
-            (JobAction::RetryFailed | JobAction::OfferAgain, _) => {
-                return Err(Error::NotImplemented(
-                    "retry and offer again need the engine",
-                ));
+            (JobAction::OfferAgain, JobState::NoAnswer) => Some(JobState::Waiting),
+            (JobAction::RetryFailed, JobState::CompletedWithErrors)
+                if job.direction == Direction::Outgoing =>
+            {
+                self.shared.prepare_retry(&job)?;
+                Some(JobState::Waiting)
             }
             _ => return Err(Error::InvalidState),
         };
@@ -683,6 +686,32 @@ impl Node {
             self.shared.link_cmd(&job.peer, LinkCmd::Action(id, action));
         }
         Ok(())
+    }
+
+    /// The files of a job with their state, in manifest order (folders left out).
+    pub fn job_files(&self, id: JobId) -> Result<Vec<FileView>> {
+        let job = self.store.job(&id)?.ok_or(Error::NotFound)?;
+        let st = self.store.receiver_state(&id)?.unwrap_or_default();
+        Ok(job
+            .entries
+            .iter()
+            .map(|e| &e.manifest)
+            .filter(|m| m.kind == localdrop_protocol::EntryKind::File)
+            .map(|m| FileView {
+                index: m.index,
+                path: m.path.clone(),
+                size: m.size,
+                state: if st.done.contains_key(&m.index) {
+                    FileState::Done
+                } else if let Some(r) = st.failed.get(&m.index) {
+                    FileState::Failed(*r)
+                } else if let Some(r) = st.skipped.get(&m.index) {
+                    FileState::Skipped(*r)
+                } else {
+                    FileState::Waiting
+                },
+            })
+            .collect())
     }
 
     /// Answers an incoming request (accept policy `Ask`). With `always`, later jobs from

@@ -5,6 +5,7 @@ import '../node/models.dart';
 import '../state/app_state.dart';
 import '../theme/theme.dart';
 import 'format.dart';
+import 'job_details.dart';
 
 bool isWide(BuildContext context) =>
     MediaQuery.sizeOf(context).width >= LdSize.desktopBreakpoint;
@@ -226,7 +227,11 @@ class _ConflictBodyState extends State<_ConflictBody> {
 
 /// The job's ⋮ menu: a bottom sheet with name and progress on phone, a dialog list on
 /// desktop. Only actions that fit the state; destructive last, in red.
-Future<void> showJobMenu(BuildContext context, JobView job) {
+Future<void> showJobMenu(
+  BuildContext context,
+  JobView job, {
+  bool fromDetails = false,
+}) {
   final s = AppScope.of(context);
   final c = context.ld;
   final actions = actionsFor(job);
@@ -251,6 +256,17 @@ Future<void> showJobMenu(BuildContext context, JobView job) {
           ),
         ),
         const Divider(),
+        if (!fromDetails)
+          ListTile(
+            title: Text(
+              'Show details',
+              style: TextStyle(color: c.ink, fontWeight: FontWeight.w500),
+            ),
+            onTap: () {
+              Navigator.of(ctx).pop();
+              openJobDetails(context, job.id);
+            },
+          ),
         for (final a in actions)
           ListTile(
             title: Text(

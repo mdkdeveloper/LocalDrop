@@ -126,6 +126,32 @@ pub enum JobAction {
     Clear,
 }
 
+/// What happened to one file of a job (`docs/transfers.md#file-states`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileState {
+    /// Not sent or received yet.
+    Waiting,
+    /// Delivered and verified.
+    Done,
+    /// Failed on the receiver (hash mismatch three times, target locked, write error).
+    Failed(localdrop_protocol::FileFailReason),
+    /// The sender couldn't send it (changed, locked, missing, read error).
+    Skipped(localdrop_protocol::SkipReason),
+}
+
+/// One file of a job in the transfer details (`details` / `d-details`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileView {
+    /// Manifest index.
+    pub index: u32,
+    /// Relative path inside the job, `/`-separated.
+    pub path: String,
+    /// Size in bytes.
+    pub size: u64,
+    /// Outcome so far.
+    pub state: FileState,
+}
+
 /// The user's answer to an incoming request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AcceptAnswer {
