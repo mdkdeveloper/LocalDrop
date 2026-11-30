@@ -174,6 +174,12 @@ Beyond [sanitizing](protocol.md#file-names-and-paths):
 
 The persistent job state on the receiver stores per file: temp path, verified segment
 count, segment hashes, state (`Writing`, `Verified`, `Finalized`, `Locked`).
+Implemented (M3b) as `ReceiverState` in the store: finished files with their final path,
+files failed for good, attempts, files the sender gave up on, and the partly written
+files (`PartialFile{temp, segments}`) updated at every segment checkpoint of a file with
+more than one segment. Smaller files restart from the beginning; their temp files are
+deleted when a unit breaks off. One partly written file continues per job (the protocol
+has one resume point); others found at accept time are deleted and start over.
 
 | Event | What happens to `.ldpart` |
 |---|---|

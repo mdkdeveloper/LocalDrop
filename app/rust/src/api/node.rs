@@ -15,7 +15,6 @@ use localdrop_node::{
     self as ln, Destination, Direction, JobState, NetworkSelection, NetworkTrust, Node, NodeEvent,
     OnNewNetwork, Presence, StateDir,
 };
-use localdrop_store::MemoryStore;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::frb_generated::StreamSink;
@@ -441,7 +440,7 @@ impl LdNode {
     /// Opens the node of a joined state folder (not started yet).
     pub async fn open(home: String) -> Result<LdNode> {
         // Node::open spawns nothing; it only needs the runtime later for `start`.
-        let (node, rx) = Node::open(StateDir::new(home), Arc::new(MemoryStore::new()))?;
+        let (node, rx) = Node::open_persistent(StateDir::new(home))?;
         Ok(LdNode {
             node: Arc::new(node),
             events: Mutex::new(Some(rx)),

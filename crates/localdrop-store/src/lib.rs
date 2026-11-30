@@ -5,15 +5,22 @@
 //! - [`Jobs`]: the pair queues in both directions, including deferred jobs waiting for
 //!   an offline device, and finished jobs for history.
 //!
-//! [`MemoryStore`] is an in-memory implementation used by tests and the CLI skeleton.
-//! A persistent `redb`-backed store follows in M3.
+//! - [`ReceiverStates`]: per incoming job, which files arrived, failed or are partly
+//!   written, so a job continues where it stopped after a disconnect or a crash.
+//!
+//! [`RedbStore`] keeps everything in one `redb` file; [`MemoryStore`] is the in-memory
+//! implementation for tests.
 
 mod memory;
+mod redb_store;
 pub mod types;
 
 use localdrop_core::{DeviceId, JobId, Result};
 pub use memory::MemoryStore;
-pub use types::{Direction, Job, JobEntry, JobState, KnownDevice, SourceStorage};
+pub use redb_store::RedbStore;
+pub use types::{
+    Direction, Job, JobEntry, JobState, KnownDevice, PartialFile, ReceiverState, SourceStorage,
+};
 
 /// Registry of known group members.
 pub trait KnownDevices: Send + Sync {
@@ -40,6 +47,15 @@ pub trait Jobs: Send + Sync {
     fn jobs(&self) -> Result<Vec<Job>>;
     /// Active jobs of one pair queue, in queue order.
     fn queue(&self, peer: &DeviceId, direction: Direction) -> Result<Vec<Job>>;
+    /// Like [`Jobs::queue`], without the manifests (`entries` is empty): cheap enough to
+    /// call whenever the queue may have moved.
+    fn queue_headers(&self, peer: &DeviceId, direction: Direction) -> Result<Vec<Job>> {
+        let mut q = self.queue(peer, direction)?;
+        for j in &mut q {
+            j.entries = Vec::new();
+        }
+        Ok(q)
+    }
     /// Updates a job's state.
     fn set_state(&self, id: &JobId, state: JobState) -> Result<()>;
     /// Updates a job's progress.
@@ -52,6 +68,18 @@ pub trait Jobs: Send + Sync {
     fn remove_job(&self, id: &JobId) -> Result<()>;
 }
 
+/// Receiver state of incoming jobs.
+pub trait ReceiverStates: Send + Sync {
+    /// The state of one job.
+    fn receiver_state(&self, id: &JobId) -> Result<Option<ReceiverState>>;
+    /// Replaces the state of one job.
+    fn put_receiver_state(&self, id: &JobId, state: &ReceiverState) -> Result<()>;
+    /// Forgets the state of one job.
+    fn remove_receiver_state(&self, id: &JobId) -> Result<()>;
+    /// All stored states (for clean-up at start).
+    fn receiver_states(&self) -> Result<Vec<(JobId, ReceiverState)>>;
+}
+
 /// Combined store used by the node.
-pub trait Store: KnownDevices + Jobs {}
-impl<T: KnownDevices + Jobs> Store for T {}
+pub trait Store: KnownDevices + Jobs + ReceiverStates {}
+impl<T: KnownDevices + Jobs + ReceiverStates> Store for T {}

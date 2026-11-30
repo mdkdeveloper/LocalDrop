@@ -64,7 +64,7 @@ async fn main() {
             job_id: JobId::random(),
             unit: unit.number,
             kind: unit.kind,
-            first_segment: 0,
+            first_segment: unit.first_segment,
         };
         send_unit(&mut tokio::io::sink(), header, files, limits, &sent)
             .await

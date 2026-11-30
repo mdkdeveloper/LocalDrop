@@ -120,6 +120,14 @@ impl Node {
         Self::build(config, identity, group, group_key, store, settings, None)
     }
 
+    /// Opens the node of a joined [`StateDir`] with its persistent store
+    /// (`state.redb` in the same folder): known devices, queues, history and the state
+    /// of incoming jobs survive restarts. Only one process can have it open.
+    pub fn open_persistent(dir: StateDir) -> Result<(Self, mpsc::UnboundedReceiver<NodeEvent>)> {
+        let store = localdrop_store::RedbStore::open(dir.path().join("state.redb"))?;
+        Self::open(dir, Arc::new(store))
+    }
+
     /// Opens the node of a joined [`StateDir`]; settings changes are saved there.
     pub fn open(
         dir: StateDir,
@@ -210,6 +218,7 @@ impl Node {
         if self.shared.left.load(Ordering::SeqCst) {
             return Err(Error::InvalidState);
         }
+        self.shared.recover();
         self.shared.start().await;
         Ok(())
     }

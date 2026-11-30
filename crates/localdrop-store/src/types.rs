@@ -1,9 +1,10 @@
 //! Stored records.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use localdrop_core::{AcceptPolicy, DeviceId, JobId, PublicKey};
-use localdrop_protocol::{Destination, ManifestEntry};
+use localdrop_protocol::{Destination, FileFailReason, ManifestEntry, SkipReason};
 use serde::{Deserialize, Serialize};
 
 /// A group member we have authenticated before.
@@ -138,4 +139,34 @@ pub struct Job {
     pub expires_unix: Option<u64>,
     /// Current state.
     pub state: JobState,
+}
+
+/// A file the receiver has partly written: its temp file and the hashes of the segments
+/// verified and flushed so far (`docs/receiving.md#resume-cancel-crash-recovery`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartialFile {
+    /// The `.ldpart` file.
+    pub temp: PathBuf,
+    /// Hashes of segments `0..segments.len()`, all verified and on disk.
+    pub segments: Vec<[u8; 32]>,
+}
+
+/// What the receiver knows about an incoming job, so that it continues where it stopped
+/// after a disconnect or a restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiverState {
+    /// The job's folder, chosen when it was first accepted.
+    pub root: Option<PathBuf>,
+    /// The user (or the policy) accepted the job.
+    pub accepted: bool,
+    /// Finalized files and where they landed.
+    pub done: BTreeMap<u32, PathBuf>,
+    /// Files that failed for good.
+    pub failed: BTreeMap<u32, FileFailReason>,
+    /// Attempts per file so far (hash mismatches are retried).
+    pub attempts: BTreeMap<u32, u8>,
+    /// Files the sender gave up on.
+    pub skipped: BTreeMap<u32, SkipReason>,
+    /// Files written in part, resumable from their last verified segment.
+    pub partial: BTreeMap<u32, PartialFile>,
 }

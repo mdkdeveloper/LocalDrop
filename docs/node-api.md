@@ -34,7 +34,7 @@ let (node, events) = Node::new(config, identity, group, group_key, store);
 | `config: NodeConfig` | device name, `inbox_dir`, `deferred_inbox_dir`, `job_subfolder`, listen port, accept settings, outbox storage |
 | `identity: DeviceIdentity` | the device key from secure storage (generated on first launch) |
 | `group: GroupConfig`, `group_key: GroupKey` | from the join form; the password itself is not kept |
-| `store: Arc<dyn Store>` | `MemoryStore` now, `redb` from M3 |
+| `store: Arc<dyn Store>` | `RedbStore` (one `redb` file; `Node::open_persistent(dir)` puts it at `<state dir>/state.redb`), or `MemoryStore` for tests |
 
 Joining is building the key (`GroupKey::derive`, 0.3–1 s, run off the UI thread) and
 creating the node; screens `join` / `d-join`.
@@ -113,8 +113,11 @@ Queued jobs to a device are offered as soon as it is connected, in queue order; 
 job waits for the receiver's answer, the next ones go ahead. Progress arrives as
 `JobProgress` (~4/s, the receiver's written bytes) on both sides; `JobStateChanged` reports
 `InProgress`, `AwaitingAccept`, `Completed`, `CompletedWithErrors`, `Rejected` and
-`Cancelled`. A job whose device disconnects goes back to `Waiting` and continues with the
-files not yet received when it reconnects (inside one node run until `redb`, M3b).
+`Cancelled`, `LowSpace` (with a `LowSpace{free, needed}` event). A job whose device
+disconnects goes back to `Waiting` and continues where it stopped when the device is
+back, also after a restart of either side: finished files are skipped, a partly received
+file continues at its first unverified segment. At start the node puts jobs that were
+running back to `Waiting` and deletes the partial files of jobs that ended.
 
 `send` scans files and folders for metadata only (no reading, no hashing); a folder keeps
 its structure, symbolic links are skipped. With `OutboxStorage::CopyToCache` the files

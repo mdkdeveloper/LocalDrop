@@ -7,10 +7,10 @@ The connection is symmetric: both sides can send jobs and make requests.
 Implemented as types in `localdrop-protocol` (`messages.rs`, limits and helpers in
 `limits.rs`). The QUIC connection, handshake, `Hello` and `Ping`/`Pong` run over the
 network since M2 (`localdrop-transport`). Since M3a jobs run over it too: `JobOffer`,
-`ManifestChunk`, `JobPending{AwaitingAccept}`, `JobAccept` (without `resume`), `JobReject`,
-`FileSkipped`, `UnitDone`, `JobDone`, `JobPause` / `JobResume` / `JobCancel`, `Progress`
-and unit data streams. Resume points and `SegmentFailed` follow in M3b, conflicts in M4,
-request streams in M4.
+`ManifestChunk`, `JobPending{AwaitingAccept | LowSpace}`, `JobAccept` (with `resume` since
+M3b), `JobReject`, `SegmentFailed`, `FileSkipped`, `UnitDone`, `JobDone`, `JobPause` /
+`JobResume` / `JobCancel`, `Progress` and unit data streams. Conflicts and request streams
+follow in M4.
 
 ## Streams
 
@@ -80,7 +80,7 @@ listings) are split across several frames.
 | `ConflictReport{job_id, conflicts[], allowed_modes[], last}` | receiver | Files that already exist (and differ) as `{index, existing_size, existing_mtime_unix_ms}`, and the modes the owner's permissions allow (`KeepExisting`, `KeepBoth` for the inbox, `ReplaceWithBackup`, `ReplaceConflicting`, `Mirror`). Split like the manifest when long. Shown in the sender's dialog. |
 | `ConflictDecision{job_id, mode}` | either | First valid decision wins; the receiver confirms with `JobAccept`. Either side may also answer `JobCancel`. |
 | `JobAccept{job_id, skip[], resume}` | receiver | Start/continue sending. `skip`: manifest indices not to send (identical or `KeepExisting`). `resume`: `{unit, file_index, segment}` to continue from, absent = from the start. |
-| `SegmentFailed{job_id, file_index, segment}` | receiver | Segment hash mismatch; sender re-sends that segment after the current unit (as a one-segment large unit). |
+| `SegmentFailed{job_id, file_index, segment}` | receiver | Segment hash mismatch in a file with more than one segment; the receiver keeps segments `0..segment` (verified and flushed). Sent right before the unit's `UnitDone`, which lists the file as `HashMismatch`; the sender then continues the file from `segment` in a large unit of its own after the current one (`first_segment = segment`). Counts as one of the file's 3 attempts. |
 | `JobReject{job_id, reason}` | receiver | `Declined`, `NoAnswer` (accept request timed out), `NoSpace`, `Denied` (no permission), `Other`. |
 | `FileSkipped{job_id, file_index, reason}` | sender | The sender could not send a file of the current unit: `SourceChanged`, `SourceLocked`, `SourceMissing`, `ReadError`. The receiver drops its temp file; the rest of the unit continues. |
 | `UnitDone{job_id, unit, files_ok[], files_failed[{index, reason}]}` | receiver | Unit written, synced and verified. `reason`: `HashMismatch` (re-sent by the sender, up to 3 times), `TargetLocked`, `WriteError`. |
@@ -115,9 +115,19 @@ An empty file is one segment of zero bytes (a trailer, no data).
 - A **large unit** has one entry for one file. On resume `first_segment > 0`: the sender
   seeks to `first_segment × SEGMENT_LEN`, the receiver continues the same partial file
   using its stored hashes of the already verified segments (no re-hashing of the prefix).
-- After each `SegmentTrailer` matches, the receiver flushes that range and persists
-  "verified up to segment n". A mismatching segment is reported in `SegmentFailed` and
-  re-sent; the stream continues with the following segments meanwhile.
+  Only a large unit may have `first_segment > 0` (it applies to its only entry); a file
+  that continues is always sent in a large unit of its own, whatever its size.
+- The `content_hash` in the `EntryTrailer` of a continued entry covers the segments sent
+  in this unit (`first_segment..n`); the sender doesn't have the earlier hashes. The
+  receiver compares it with the hashes of the segments it received in this unit; the
+  earlier ones were verified when they arrived.
+- After each `SegmentTrailer` of a file with more than one segment matches, the receiver
+  flushes the file and persists "verified up to segment n" (except after the last
+  segment: the end of the unit covers it). A mismatching segment stops the checkpoints
+  for that file; the stream continues (the rest of the file is still read but will be
+  sent again) and the receiver reports the first bad segment in `SegmentFailed`.
+- `JobAccept{resume: {unit, file_index, segment}}` names at most one partly received
+  file; `unit` is informational (the sender plans its units anew).
 - **Giving up on a file mid-way.** If a source file changes, shrinks or can't be read
   any more while it is being sent, the sender pads the rest of the current segment with
   zeros and sets `skip: Some(SourceChanged | ReadError)` in its `SegmentTrailer`. The

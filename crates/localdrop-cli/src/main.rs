@@ -2,7 +2,6 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
@@ -12,7 +11,6 @@ use localdrop_node::{
     Destination, Direction, JobState, NetworkTrust, Node, NodeEvent, Presence, SendRequest,
     StateDir,
 };
-use localdrop_store::MemoryStore;
 
 #[derive(Parser)]
 #[command(
@@ -127,13 +125,13 @@ enum Command {
     },
     /// Queue files for a known device; delivered when it comes online (M5).
     Queue {
-        /// Target device id.
-        device: DeviceId,
+        /// A known device: id, the start of one, or its name.
+        device: String,
         /// Files and folders to queue.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// Show the job queues and history (needs the persistent store, M3b).
+    /// Show the job queues and history.
     Jobs,
 }
 
@@ -164,7 +162,10 @@ fn open(
         eprintln!("Not in a group yet. Run `localdrop init --group <name>` first.");
         return Err(localdrop_core::Error::NotFound);
     }
-    Node::open(dir.clone(), Arc::new(MemoryStore::new()))
+    Node::open_persistent(dir.clone()).inspect_err(|e| {
+        eprintln!("Can't open the state in {}: {e}", dir.path().display());
+        eprintln!("(Is another `localdrop` running with the same --home?)");
+    })
 }
 
 fn computer_name() -> String {
@@ -512,12 +513,62 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
             }
         }
 
-        Command::Queue { .. } => Err(localdrop_core::Error::NotImplemented(
-            "queueing for offline devices needs the persistent store (M5)",
-        )),
-        Command::Jobs => Err(localdrop_core::Error::NotImplemented(
-            "the job list needs the persistent store (M3b)",
-        )),
+        Command::Queue { device, files } => {
+            let (node, _) = open(&dir)?;
+            let q = device.trim().to_lowercase();
+            let Some(d) = node.devices()?.into_iter().find(|d| {
+                d.last_seen_unix > 0
+                    && (d.name.to_lowercase() == q
+                        || (q.len() >= 4 && d.id.to_string().starts_with(&q)))
+            }) else {
+                eprintln!("“{device}” isn't a known device; it must have been online once.");
+                return Err(localdrop_core::Error::NotFound);
+            };
+            let id = node.queue_send(SendRequest {
+                target: d.id,
+                sources: files,
+                destination: Destination::Inbox,
+            })?;
+            println!(
+                "queued for {} ({}); it is sent the next time both are running (`localdrop run`)",
+                d.name,
+                &id.to_string()[..8]
+            );
+            Ok(())
+        }
+
+        Command::Jobs => {
+            let (node, _) = open(&dir)?;
+            let names: std::collections::HashMap<DeviceId, String> = node
+                .devices()?
+                .into_iter()
+                .map(|d| (d.id, d.name))
+                .collect();
+            let jobs = node.jobs()?;
+            if jobs.is_empty() {
+                println!("no jobs");
+            }
+            for j in jobs {
+                let peer = names
+                    .get(&j.peer)
+                    .cloned()
+                    .unwrap_or_else(|| j.peer.to_string()[..8].to_owned());
+                let arrow = match j.direction {
+                    Direction::Outgoing => format!("→ {peer}"),
+                    Direction::Incoming => format!("← {peer}"),
+                };
+                println!(
+                    "{}  {:<28} {:<18} {:>9} / {:<9} {}",
+                    &j.id.to_string()[..8],
+                    j.name,
+                    arrow,
+                    size(j.bytes_done),
+                    size(j.bytes_total),
+                    state_text(j.state)
+                );
+            }
+            Ok(())
+        }
     }
 }
 
