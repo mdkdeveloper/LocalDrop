@@ -14,6 +14,7 @@ localdrop-protocol.workspace = true
 localdrop-transport.workspace = true
 localdrop-store.workspace = true
 localdrop-engine.workspace = true
+localdrop-fs.workspace = true
 tokio = { workspace = true, features = ["net", "time"] }
 tracing.workspace = true
 serde.workspace = true

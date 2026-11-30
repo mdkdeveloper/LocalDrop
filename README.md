@@ -54,7 +54,7 @@ crates/
   localdrop-engine      unit planning, streaming send/receive pipelines
   localdrop-node        high-level API used by all front-ends; pair queues per device
   localdrop-cli         `localdrop` command-line tool
-  (planned) localdrop-fs   shares, permissions, conflicts, backups
+  localdrop-fs          shares: whitelist, permissions, safe paths, file operations
 app/                    Flutter app (runs on a fake node until the Rust bridge, M2)
 docs/                   design documentation
 ```
@@ -80,6 +80,10 @@ localdrop run --inbox ~/Incoming                               # receive (defaul
 localdrop send "Desk PC" photos/ notes.txt                     # send files and folders, with progress
 localdrop queue "Desk PC" big.iso                              # deliver when both run next time
 localdrop jobs                                                 # queues and history
+localdrop share add ~/Photos --upload --delete trash           # let the group use a folder
+localdrop ls "Desk PC" Photos/2024                             # browse another device's share
+localdrop get "Desk PC" Photos/2024 --to ~/Pictures            # download from it
+localdrop find "Desk PC" italy                                 # search names in its shares
 localdrop connect 192.168.1.42:51234                           # when discovery can't find it
 localdrop networks                                             # what is trusted and used
 ```

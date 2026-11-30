@@ -70,6 +70,10 @@ pub enum Error {
     #[error("invalid identifier")]
     InvalidId,
 
+    /// The other device doesn't allow this (share permissions).
+    #[error("the other device doesn't allow this")]
+    PermissionDenied,
+
     /// The requested item does not exist.
     #[error("not found")]
     NotFound,

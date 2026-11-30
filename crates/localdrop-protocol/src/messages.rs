@@ -496,6 +496,9 @@ pub enum Request {
         share_id: ShareId,
         /// Relative paths.
         paths: Vec<String>,
+        /// Id for the job the owner creates, chosen by the requester so that it knows
+        /// the job (and where to put it) before the offer arrives.
+        job_id: JobId,
     },
     /// Delete files or folders (needs `delete ≠ Deny`).
     Delete {

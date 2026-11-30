@@ -16,6 +16,7 @@ mod events;
 pub mod fake;
 mod manifest;
 mod network;
+mod requests;
 pub mod settings;
 mod transfers;
 
@@ -34,8 +35,9 @@ use localdrop_core::{
     AcceptPolicy, DeviceId, DeviceIdentity, Error, GroupConfig, GroupKey, JobId, Result, ShareId,
 };
 pub use localdrop_discovery::NetworkKey;
-use localdrop_protocol::{Cursor, DirEntry, SearchHit, ShareInfo};
-pub use localdrop_protocol::{FileFailReason, SkipReason};
+pub use localdrop_fs::{Audience, ConflictPolicy, PermissionOverrides, Permissions, Share};
+use localdrop_protocol::{Cursor, DirEntry, Request, Response, SearchHit, ShareInfo};
+pub use localdrop_protocol::{DeleteMode, FileFailReason, SkipReason};
 pub use localdrop_store::{Direction, JobState};
 use localdrop_store::{Job, SourceStorage, Store};
 pub use settings::{NetworkSelection, OnNewNetwork, Settings, StateDir};
@@ -614,30 +616,8 @@ impl Node {
                 SourceStorage::Cached { dir }
             }
         };
-        let job = Job {
-            id,
-            peer: req.target,
-            direction: Direction::Outgoing,
-            name: scanned.name,
-            destination: req.destination,
-            deferred,
-            entries: scanned.entries,
-            storage,
-            total_bytes: scanned.total_bytes,
-            bytes_done: 0,
-            position: 0,
-            created_unix: now_unix(),
-            expires_unix: None,
-            state: JobState::Waiting,
-        };
-        self.store.insert_job(job)?;
-        let job = self.store.job(&id)?.ok_or(Error::NotFound)?;
-        tracing::info!(%id, target = %req.target, files = job.entries.len(), "job queued");
-        self.emit(NodeEvent::JobAdded {
-            job: JobView::from(&job),
-        });
-        self.shared.link_cmd(&req.target, LinkCmd::Kick);
-        Ok(id)
+        self.shared
+            .insert_outgoing(id, req.target, scanned, req.destination, deferred, storage)
     }
 
     /// All jobs in both directions, active ones in queue order first, then history.
@@ -744,57 +724,181 @@ impl Node {
 
     // -- Remote shares (M4) -------------------------------------------------------------
 
-    /// Shares of an online peer that this device may see.
-    pub async fn remote_shares(&self, _peer: DeviceId) -> Result<Vec<ShareInfo>> {
-        Err(Error::NotImplemented("remote shares"))
+    // -- Own shares (M4) ----------------------------------------------------------------
+
+    /// This device's shared folders, with their permissions (defaults filled in).
+    pub fn shares(&self) -> Vec<(Share, Permissions)> {
+        let cfg = self.settings().shares;
+        cfg.shares
+            .iter()
+            .map(|s| (s.clone(), cfg.permissions_of(s)))
+            .collect()
     }
 
-    /// One page of a folder in a peer's share.
+    /// Adds a folder to the whitelist (*Add folder*, `add-share` / `d-add-share`). Every
+    /// permission not overridden comes from the app defaults (read-only out of the box).
+    pub fn add_share(
+        &self,
+        name: String,
+        root: PathBuf,
+        audience: Audience,
+        permissions: PermissionOverrides,
+    ) -> Result<ShareId> {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err(Error::InvalidState);
+        }
+        let root = std::fs::canonicalize(&root)?;
+        if !root.is_dir()
+            || root
+                .components()
+                .any(|c| c.as_os_str() == localdrop_fs::INTERNAL_DIR)
+        {
+            return Err(Error::InvalidState);
+        }
+        let id = ShareId::random();
+        self.update_settings(|s| {
+            s.shares.shares.push(Share {
+                id,
+                name,
+                root,
+                audience,
+                permissions,
+                conflicts: None,
+            });
+        })?;
+        Ok(id)
+    }
+
+    /// Changes a share (name, audience, permissions, conflict policy; not its folder).
+    pub fn update_share(&self, share: Share) -> Result<()> {
+        self.update_settings(|s| {
+            let slot = s
+                .shares
+                .shares
+                .iter_mut()
+                .find(|x| x.id == share.id)
+                .ok_or(Error::NotFound)?;
+            let root = slot.root.clone();
+            *slot = Share { root, ..share };
+            Ok(())
+        })?
+    }
+
+    /// Removes a folder from the whitelist; nothing on disk is touched.
+    pub fn remove_share(&self, id: ShareId) -> Result<()> {
+        self.update_settings(|s| s.shares.shares.retain(|x| x.id != id))
+    }
+
+    /// App-wide defaults the shares inherit from.
+    pub fn share_defaults(&self) -> (Permissions, ConflictPolicy) {
+        let c = self.settings().shares;
+        (c.defaults, c.conflicts)
+    }
+
+    /// Changes the app-wide defaults; shares that don't override a field follow.
+    pub fn set_share_defaults(
+        &self,
+        permissions: Permissions,
+        conflicts: ConflictPolicy,
+    ) -> Result<()> {
+        self.update_settings(|s| {
+            s.shares.defaults = permissions;
+            s.shares.conflicts = conflicts;
+        })
+    }
+
+    // -- Remote shares (M4) -------------------------------------------------------------
+
+    /// Shares of an online peer that this device may see, with its permissions there.
+    pub async fn remote_shares(&self, peer: DeviceId) -> Result<Vec<ShareInfo>> {
+        match self.shared.request(&peer, Request::ListShares).await? {
+            Response::Shares(v) => Ok(v),
+            other => Err(requests::unexpected(other)),
+        }
+    }
+
+    /// One page of a folder in a peer's share (folders first).
     pub async fn list_dir(
         &self,
-        _peer: DeviceId,
-        _share: ShareId,
-        _path: String,
-        _cursor: Option<Cursor>,
+        peer: DeviceId,
+        share: ShareId,
+        path: String,
+        cursor: Option<Cursor>,
     ) -> Result<(Vec<DirEntry>, Option<Cursor>)> {
-        Err(Error::NotImplemented("list dir"))
+        let req = Request::ListDir {
+            share_id: share,
+            path,
+            cursor,
+        };
+        match self.shared.request(&peer, req).await? {
+            Response::DirPage {
+                entries,
+                next_cursor,
+            } => Ok((entries, next_cursor)),
+            other => Err(requests::unexpected(other)),
+        }
     }
 
-    /// Name search in a peer's shares (empty `shares` = all).
+    /// Name search in a peer's shares (empty `shares` = all it may browse).
     pub async fn search(
         &self,
-        _peer: DeviceId,
-        _shares: Vec<ShareId>,
-        _query: String,
-        _cursor: Option<Cursor>,
+        peer: DeviceId,
+        shares: Vec<ShareId>,
+        query: String,
+        cursor: Option<Cursor>,
     ) -> Result<(Vec<SearchHit>, Option<Cursor>)> {
-        Err(Error::NotImplemented("search"))
+        let req = Request::Search {
+            share_ids: shares,
+            query,
+            cursor,
+        };
+        match self.shared.request(&peer, req).await? {
+            Response::SearchPage { hits, next_cursor } => Ok((hits, next_cursor)),
+            other => Err(requests::unexpected(other)),
+        }
     }
 
-    /// Downloads files or folders from a peer's share into `to`.
+    /// Downloads files or folders from a peer's share into `to`: the peer queues a job
+    /// to this device, which lands in `to` without asking. Returns the job id.
     pub async fn download(
         &self,
-        _peer: DeviceId,
-        _share: ShareId,
-        _paths: Vec<String>,
-        _to: PathBuf,
+        peer: DeviceId,
+        share: ShareId,
+        paths: Vec<String>,
+        to: PathBuf,
     ) -> Result<JobId> {
-        Err(Error::NotImplemented("download"))
+        self.shared.download(peer, share, paths, to).await
     }
 
-    /// Deletes in a peer's share; returns per-path errors (`None` = deleted).
+    /// Deletes in a peer's share; returns per-path errors (`None` = deleted). Where the
+    /// files go (trash or gone) is the owner's setting.
     pub async fn delete_remote(
         &self,
-        _peer: DeviceId,
-        _share: ShareId,
-        _paths: Vec<String>,
+        peer: DeviceId,
+        share: ShareId,
+        paths: Vec<String>,
     ) -> Result<Vec<(String, Option<String>)>> {
-        Err(Error::NotImplemented("remote delete"))
+        let req = Request::Delete {
+            share_id: share,
+            paths,
+        };
+        match self.shared.request(&peer, req).await? {
+            Response::DeleteResult(v) => Ok(v.into_iter().map(|r| (r.path, r.error)).collect()),
+            other => Err(requests::unexpected(other)),
+        }
     }
 
-    /// Creates a folder in a peer's share.
-    pub async fn make_dir(&self, _peer: DeviceId, _share: ShareId, _path: String) -> Result<()> {
-        Err(Error::NotImplemented("make dir"))
+    /// Creates a folder in a peer's share (needs `upload`).
+    pub async fn make_dir(&self, peer: DeviceId, share: ShareId, path: String) -> Result<()> {
+        let req = Request::MakeDir {
+            share_id: share,
+            path,
+        };
+        match self.shared.request(&peer, req).await? {
+            Response::Ok => Ok(()),
+            other => Err(requests::unexpected(other)),
+        }
     }
 
     fn emit(&self, event: NodeEvent) {

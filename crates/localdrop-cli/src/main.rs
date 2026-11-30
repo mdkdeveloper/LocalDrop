@@ -8,9 +8,10 @@ use clap::{Parser, Subcommand};
 use localdrop_core::{DeviceId, KdfParams};
 use localdrop_discovery::net::list_interfaces;
 use localdrop_node::{
-    Destination, Direction, JobState, NetworkTrust, Node, NodeEvent, Presence, SendRequest,
-    StateDir,
+    Audience, DeleteMode, Destination, Direction, JobState, NetworkTrust, Node, NodeEvent,
+    PermissionOverrides, Presence, SendRequest, StateDir,
 };
+use localdrop_protocol::EntryKind;
 
 #[derive(Parser)]
 #[command(
@@ -133,6 +134,83 @@ enum Command {
     },
     /// Show the job queues and history.
     Jobs,
+    /// Manage the folders this device shares with the group.
+    Share {
+        #[command(subcommand)]
+        cmd: ShareCmd,
+    },
+    /// List a device's shared folders, or a folder in one: `ls "Desk PC" Photos/2024`.
+    Ls {
+        /// Device id, the start of one, or its name.
+        device: String,
+        /// `share[/path]`; empty lists the shares.
+        #[arg(default_value = "")]
+        path: String,
+    },
+    /// Download files or folders from a device's share: `get "Desk PC" Photos/2024`.
+    Get {
+        /// Device id, the start of one, or its name.
+        device: String,
+        /// `share/path` items.
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// Where to put them (default: the inbox).
+        #[arg(long)]
+        to: Option<PathBuf>,
+    },
+    /// Delete in a device's share (where it goes is that device's setting).
+    Rm {
+        /// Device id, the start of one, or its name.
+        device: String,
+        /// `share/path` items.
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
+    /// Create a folder in a device's share.
+    Mkdir {
+        /// Device id, the start of one, or its name.
+        device: String,
+        /// `share/path` of the new folder.
+        path: String,
+    },
+    /// Search file and folder names in a device's shares.
+    Find {
+        /// Device id, the start of one, or its name.
+        device: String,
+        /// Part of a name, case-insensitive.
+        query: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ShareCmd {
+    /// Share a folder (read-only for all members unless told otherwise).
+    Add {
+        /// The folder.
+        folder: PathBuf,
+        /// Name other devices see (default: the folder's name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Others may upload into it and create folders.
+        #[arg(long)]
+        upload: bool,
+        /// Others may delete: `trash` or `permanent`.
+        #[arg(long)]
+        delete: Option<String>,
+        /// Others may browse but not download.
+        #[arg(long)]
+        no_download: bool,
+        /// Only these devices (id prefix or name); default: all members.
+        #[arg(long = "only")]
+        only: Vec<String>,
+    },
+    /// List shared folders.
+    List,
+    /// Stop sharing a folder (by name or id prefix); files are not touched.
+    Remove {
+        /// Name or id prefix.
+        share: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -537,6 +615,177 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
             Ok(())
         }
 
+        Command::Share { cmd } => share_cmd(&dir, cmd),
+
+        Command::Ls { device, path } => {
+            let (node, mut events) = open(&dir)?;
+            node.start().await?;
+            let (peer, _) = wait_online(&node, &mut events, &device, 15).await?;
+            if path.trim_matches('/').is_empty() {
+                for s in node.remote_shares(peer).await? {
+                    let p = s.permissions;
+                    let mut can = vec![];
+                    if p.browse {
+                        can.push("browse");
+                    }
+                    if p.download {
+                        can.push("download");
+                    }
+                    if p.upload {
+                        can.push("upload");
+                    }
+                    let del = match p.delete {
+                        DeleteMode::Deny => "",
+                        DeleteMode::Trash => "delete to trash",
+                        DeleteMode::Permanent => "delete",
+                    };
+                    if !del.is_empty() {
+                        can.push(del);
+                    }
+                    println!(
+                        "{:<24} {}  ({})",
+                        s.name,
+                        &s.share_id.to_string()[..8],
+                        can.join(", ")
+                    );
+                }
+            } else {
+                let (share, rel) = remote_path(&node, peer, &path).await?;
+                let mut cursor = None;
+                loop {
+                    let (entries, next) = node.list_dir(peer, share, rel.clone(), cursor).await?;
+                    for e in entries {
+                        match e.kind {
+                            EntryKind::Dir => println!("{:>10}  {}/", "", e.name),
+                            EntryKind::Symlink => println!("{:>10}  {} (link)", "", e.name),
+                            EntryKind::File => println!("{:>10}  {}", size(e.size), e.name),
+                        }
+                    }
+                    if next.is_none() {
+                        break;
+                    }
+                    cursor = next;
+                }
+            }
+            node.stop().await?;
+            Ok(())
+        }
+
+        Command::Get { device, paths, to } => {
+            let (node, mut events) = open(&dir)?;
+            node.start().await?;
+            let (peer, _) = wait_online(&node, &mut events, &device, 15).await?;
+            let to = to.unwrap_or_else(|| node.inbox_dir());
+            let mut by_share: Vec<(localdrop_core::ShareId, Vec<String>)> = Vec::new();
+            for p in &paths {
+                let (share, rel) = remote_path(&node, peer, p).await?;
+                match by_share.iter_mut().find(|(s, _)| *s == share) {
+                    Some((_, v)) => v.push(rel),
+                    None => by_share.push((share, vec![rel])),
+                }
+            }
+            let mut jobs = Vec::new();
+            for (share, rels) in by_share {
+                jobs.push(node.download(peer, share, rels, to.clone()).await?);
+            }
+            println!("downloading into {}", to.display());
+            let mut left = jobs.len();
+            let mut ok = true;
+            while left > 0 {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {
+                        for j in &jobs {
+                            let _ = node.job_action(*j, localdrop_node::JobAction::Cancel);
+                        }
+                        ok = false;
+                        break;
+                    }
+                    Some(ev) = events.recv() => match ev {
+                        NodeEvent::JobProgress { id, bytes_done, bytes_total, speed_bps } if jobs.contains(&id) => {
+                            print!("\r{} / {} · {}/s      ", size(bytes_done), size(bytes_total), size(speed_bps));
+                            let _ = std::io::Write::flush(&mut std::io::stdout());
+                        }
+                        NodeEvent::JobStateChanged { id, state } if jobs.contains(&id) && state.is_finished() => {
+                            println!("\r{}                    ", state_text(state));
+                            ok &= state == JobState::Completed;
+                            left -= 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            node.stop().await?;
+            if ok {
+                Ok(())
+            } else {
+                Err(localdrop_core::Error::InvalidState)
+            }
+        }
+
+        Command::Rm { device, paths } => {
+            let (node, mut events) = open(&dir)?;
+            node.start().await?;
+            let (peer, _) = wait_online(&node, &mut events, &device, 15).await?;
+            let mut failed = false;
+            for p in &paths {
+                let (share, rel) = remote_path(&node, peer, p).await?;
+                for (path, error) in node.delete_remote(peer, share, vec![rel]).await? {
+                    match error {
+                        None => println!("deleted {path}"),
+                        Some(e) => {
+                            failed = true;
+                            println!("{path}: {e}");
+                        }
+                    }
+                }
+            }
+            node.stop().await?;
+            if failed {
+                Err(localdrop_core::Error::PermissionDenied)
+            } else {
+                Ok(())
+            }
+        }
+
+        Command::Mkdir { device, path } => {
+            let (node, mut events) = open(&dir)?;
+            node.start().await?;
+            let (peer, _) = wait_online(&node, &mut events, &device, 15).await?;
+            let (share, rel) = remote_path(&node, peer, &path).await?;
+            let r = node.make_dir(peer, share, rel).await;
+            node.stop().await?;
+            r
+        }
+
+        Command::Find { device, query } => {
+            let (node, mut events) = open(&dir)?;
+            node.start().await?;
+            let (peer, _) = wait_online(&node, &mut events, &device, 15).await?;
+            let names: std::collections::HashMap<_, _> = node
+                .remote_shares(peer)
+                .await?
+                .into_iter()
+                .map(|s| (s.share_id, s.name))
+                .collect();
+            let mut cursor = None;
+            let mut n = 0;
+            loop {
+                let (hits, next) = node.search(peer, vec![], query.clone(), cursor).await?;
+                for h in hits {
+                    n += 1;
+                    let share = names.get(&h.share_id).cloned().unwrap_or_default();
+                    let slash = if h.kind == EntryKind::Dir { "/" } else { "" };
+                    println!("{share}/{}{slash}", h.path);
+                }
+                if next.is_none() || n >= 1000 {
+                    break;
+                }
+                cursor = next;
+            }
+            node.stop().await?;
+            Ok(())
+        }
+
         Command::Jobs => {
             let (node, _) = open(&dir)?;
             let names: std::collections::HashMap<DeviceId, String> = node
@@ -570,6 +819,141 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
             Ok(())
         }
     }
+}
+
+fn share_cmd(dir: &StateDir, cmd: ShareCmd) -> localdrop_core::Result<()> {
+    let (node, _) = open(dir)?;
+    match cmd {
+        ShareCmd::Add {
+            folder,
+            name,
+            upload,
+            delete,
+            no_download,
+            only,
+        } => {
+            let delete = match delete.as_deref() {
+                None => None,
+                Some("trash") => Some(DeleteMode::Trash),
+                Some("permanent") => Some(DeleteMode::Permanent),
+                Some(other) => {
+                    eprintln!("--delete is `trash` or `permanent`, not `{other}`");
+                    return Err(localdrop_core::Error::InvalidState);
+                }
+            };
+            let audience = if only.is_empty() {
+                Audience::AllMembers
+            } else {
+                let known = node.devices()?;
+                let mut ids = Vec::new();
+                for q in &only {
+                    let ql = q.to_lowercase();
+                    let Some(d) = known.iter().find(|d| {
+                        d.name.to_lowercase() == ql
+                            || (ql.len() >= 4 && d.id.to_string().starts_with(&ql))
+                    }) else {
+                        eprintln!("“{q}” isn't a known device");
+                        return Err(localdrop_core::Error::NotFound);
+                    };
+                    ids.push(d.id);
+                }
+                Audience::Devices(ids)
+            };
+            let name = name.unwrap_or_else(|| {
+                std::fs::canonicalize(&folder)
+                    .ok()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .unwrap_or_else(|| "Shared".into())
+            });
+            let perms = PermissionOverrides {
+                upload: upload.then_some(true),
+                delete,
+                download: no_download.then_some(false),
+                ..Default::default()
+            };
+            let id = node.add_share(name.clone(), folder, audience, perms)?;
+            println!("sharing “{name}” ({})", &id.to_string()[..8]);
+            Ok(())
+        }
+        ShareCmd::List => {
+            let names: std::collections::HashMap<_, _> = node
+                .devices()?
+                .into_iter()
+                .map(|d| (d.id, d.name))
+                .collect();
+            let shares = node.shares();
+            if shares.is_empty() {
+                println!("no shared folders (`localdrop share add <folder>`)");
+            }
+            for (s, p) in shares {
+                let who = match &s.audience {
+                    Audience::AllMembers => "all members".to_owned(),
+                    Audience::Devices(ids) => ids
+                        .iter()
+                        .map(|i| {
+                            names
+                                .get(i)
+                                .cloned()
+                                .unwrap_or_else(|| i.to_string()[..8].to_owned())
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                };
+                println!(
+                    "{}  {:<20} {}\n          for {who}; browse {}, download {}, upload {}, delete {:?}",
+                    &s.id.to_string()[..8],
+                    s.name,
+                    s.root.display().to_string().trim_start_matches(r"\\?\"),
+                    p.browse,
+                    p.download,
+                    p.upload,
+                    p.delete
+                );
+            }
+            Ok(())
+        }
+        ShareCmd::Remove { share } => {
+            let q = share.to_lowercase();
+            let Some((s, _)) = node.shares().into_iter().find(|(s, _)| {
+                s.name.to_lowercase() == q || (q.len() >= 4 && s.id.to_string().starts_with(&q))
+            }) else {
+                eprintln!("no shared folder “{share}”");
+                return Err(localdrop_core::Error::NotFound);
+            };
+            node.remove_share(s.id)?;
+            println!("stopped sharing “{}”", s.name);
+            Ok(())
+        }
+    }
+}
+
+/// `share/rest/of/path` → the share (by name or id prefix) and the path inside it.
+async fn remote_path(
+    node: &Node,
+    peer: DeviceId,
+    path: &str,
+) -> localdrop_core::Result<(localdrop_core::ShareId, String)> {
+    let path = path.trim_matches('/');
+    let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+    let q = first.to_lowercase();
+    let shares = node.remote_shares(peer).await?;
+    let share = shares
+        .iter()
+        .find(|s| {
+            s.name.to_lowercase() == q || (q.len() >= 4 && s.share_id.to_string().starts_with(&q))
+        })
+        .ok_or_else(|| {
+            eprintln!(
+                "no shared folder “{first}” there; it has: {}",
+                shares
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            localdrop_core::Error::NotFound
+        })?;
+    Ok((share.share_id, rest.to_owned()))
 }
 
 /// Starts looking for `query` and waits up to `wait` seconds until it is online.

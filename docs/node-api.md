@@ -146,9 +146,25 @@ each state: [transfers.md](transfers.md#job-actions).
 | `delete_remote(peer, share, paths) -> Vec<(path, Option<error>)>` | `delete`, `d-delete` |
 | `make_dir(peer, share, path)` | `files-remote` |
 
-Still to be added in M4 (shape decided then): local share settings (`add-share`,
-`d-add-share`, `share`, `d-defaults`), backups and app trash (`backups`, `restore`,
-`clear-backups` and their desktop versions). App settings beyond `NodeConfig` (`settings`,
+All of them ✔ since M4a; they need the peer online and fail with `PermissionDenied`
+or `NotFound` from the owner. A download lands in `to` without an accept dialog.
+
+### Own shares (M4a)
+
+| Command | Screens |
+|---|---|
+| `shares() -> Vec<(Share, Permissions)>` — with the defaults filled in | `folders`, `empty-folders`, `d-no-shares` |
+| `add_share(name, root, Audience, PermissionOverrides) -> ShareId` — root must be a folder; stored canonical | `add-share`, `d-add-share` |
+| `update_share(Share)` (not its folder), `remove_share(id)` (files untouched) | `share` |
+| `share_defaults() -> (Permissions, ConflictPolicy)`, `set_share_defaults(..)` | `d-defaults` |
+
+`Audience = AllMembers | Devices([DeviceId])`; `PermissionOverrides` has an `Option` per
+field (`None` = inherit); `Permissions{browse, download, upload, delete: Deny|Trash|Permanent}`
+defaults to read-only. Saved in the settings file.
+
+Still to be added in M4 (shape decided then): uploads into shares and conflict dialogs
+(M4b), backups and app trash (`backups`, `restore`, `clear-backups` and their desktop
+versions, M4c). App settings beyond `NodeConfig` (`settings`,
 `d-general`, `notifs`) follow in M6.
 
 ## Events
