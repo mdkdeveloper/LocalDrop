@@ -84,7 +84,7 @@ listings) are split across several frames.
 | `JobReject{job_id, reason}` | receiver | `Declined`, `NoAnswer` (accept request timed out), `NoSpace`, `Denied` (no permission), `Other`. |
 | `FileSkipped{job_id, file_index, reason}` | sender | The sender could not send a file of the current unit: `SourceChanged`, `SourceLocked`, `SourceMissing`, `ReadError`. The receiver drops its temp file; the rest of the unit continues. |
 | `UnitDone{job_id, unit, files_ok[], files_failed[{index, reason}]}` | receiver | Unit written, synced and verified. `reason`: `HashMismatch` (re-sent by the sender, up to 3 times), `TargetLocked`, `WriteError`. |
-| `FileRetry{job_id, file_indices[]}` | sender | User pressed *Retry* for failed files; they are sent as a new unit at the end of the job. |
+| `FileRetry{job_id, file_indices[]}` | sender | User pressed *Retry* for failed files; they are sent as a new unit at the end of the job. *Not used yet:* since M3c a retry offers the finished job again (`JobOffer` + manifest with the files' current sizes); a receiver that has it as `CompletedWithErrors` forgets its failures and accepts, skipping the files it has. |
 | `JobDone{job_id}` | receiver | Every file of the manifest has an outcome (written, failed for good, skipped by either side); mirror deletions (if any) done. The receiver sends it again when a finished job is offered again. |
 | `JobPause` / `JobResume` / `JobCancel {job_id}` | either | User actions from the queue UI. Cancel is final on both sides. |
 | `Progress{job_id, bytes_written}` | receiver | Optional, ~4 per second, so the sender shows the real written progress. |

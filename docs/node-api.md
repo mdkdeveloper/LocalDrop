@@ -103,8 +103,9 @@ keeps discovery running.
 | `send(SendRequest{target, sources, destination}) -> JobId` | ✔ live when online (M3a), else queued; destination `Inbox` (shares M4) | `send`, `d-send`, `d-drop` |
 | `queue_send(SendRequest) -> JobId` | ✔ | `files-offline`, `d-offline` |
 | `jobs() -> Vec<JobView>` — active in queue order, then history | ✔ | `transfers`, `d-transfers`, `history` |
-| `job_action(id, JobAction)` | ✔ Pause, Resume, MoveToTop, Cancel, Clear; M3 RetryFailed, OfferAgain | `job-menu`, `d-job-menu`, `details` |
-| `answer_request(id, AcceptAnswer{accept, always})` | ✔ (M3a); `always` sets the device's override to auto-accept; the 10-minute timeout follows in M3c | `incoming`, `d-incoming` |
+| `job_action(id, JobAction)` | ✔ Pause, Resume, MoveToTop, Cancel, Clear, OfferAgain (`NoAnswer` → offered again), RetryFailed (outgoing `CompletedWithErrors`) | `job-menu`, `d-job-menu`, `details` |
+| `job_files(id) -> Vec<FileView{index, path, size, state}>` — `state`: `Waiting`, `Done`, `Failed(FileFailReason)`, `Skipped(SkipReason)`; files only, manifest order | ✔ (M3c), both sides | `details`, `d-details` |
+| `answer_request(id, AcceptAnswer{accept, always})` | ✔; `always` sets the device's override to auto-accept; unanswered requests are declined after 10 minutes (`JobReject{NoAnswer}`, `DecisionMade` closes the dialog) | `incoming`, `d-incoming` |
 | `inbox_dir()` / `set_inbox_dir(path)` — saved in the settings | ✔ | `settings`, `d-general` |
 | `answer_conflict(id, Option<ConflictMode>)` — `None` cancels | M4 | `conflict`, `d-conflict`, `mirror`, `d-mirror` |
 | `answer_source_changed(id, SourceChangedChoice)` | M5 | `changed`, `d-changed` |
@@ -118,6 +119,12 @@ disconnects goes back to `Waiting` and continues where it stopped when the devic
 back, also after a restart of either side: finished files are skipped, a partly received
 file continues at its first unverified segment. At start the node puts jobs that were
 running back to `Waiting` and deletes the partial files of jobs that ended.
+
+*Retry failed* re-reads the size and time of the failed and skipped files (a changed
+file is sent as it is now), forgets their failures and puts the job back in the queue;
+offered again, the receiver gives those files another chance and skips the ones it has.
+Each side keeps the outcome of every file in the store, so `job_files` also works for
+history.
 
 `send` scans files and folders for metadata only (no reading, no hashing); a folder keeps
 its structure, symbolic links are skipped. With `OutboxStorage::CopyToCache` the files

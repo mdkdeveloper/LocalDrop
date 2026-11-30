@@ -95,6 +95,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double dco_decode_f_64(dynamic raw);
 
   @protected
+  FileDto dco_decode_file_dto(dynamic raw);
+
+  @protected
+  FileStateDto dco_decode_file_state_dto(dynamic raw);
+
+  @protected
   GroupInfoDto dco_decode_group_info_dto(dynamic raw);
 
   @protected
@@ -110,7 +116,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   JobStateDto dco_decode_job_state_dto(dynamic raw);
 
   @protected
+  List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
   List<DeviceDto> dco_decode_list_device_dto(dynamic raw);
+
+  @protected
+  List<FileDto> dco_decode_list_file_dto(dynamic raw);
 
   @protected
   List<JobDto> dco_decode_list_job_dto(dynamic raw);
@@ -252,6 +264,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
+  FileDto sse_decode_file_dto(SseDeserializer deserializer);
+
+  @protected
+  FileStateDto sse_decode_file_state_dto(SseDeserializer deserializer);
+
+  @protected
   GroupInfoDto sse_decode_group_info_dto(SseDeserializer deserializer);
 
   @protected
@@ -267,7 +285,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   JobStateDto sse_decode_job_state_dto(SseDeserializer deserializer);
 
   @protected
+  List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
   List<DeviceDto> sse_decode_list_device_dto(SseDeserializer deserializer);
+
+  @protected
+  List<FileDto> sse_decode_list_file_dto(SseDeserializer deserializer);
 
   @protected
   List<JobDto> sse_decode_list_job_dto(SseDeserializer deserializer);
@@ -434,6 +458,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
+  void sse_encode_file_dto(FileDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_file_state_dto(FileStateDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_group_info_dto(GroupInfoDto self, SseSerializer serializer);
 
   @protected
@@ -449,10 +479,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_job_state_dto(JobStateDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_device_dto(
     List<DeviceDto> self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_file_dto(List<FileDto> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_job_dto(List<JobDto> self, SseSerializer serializer);

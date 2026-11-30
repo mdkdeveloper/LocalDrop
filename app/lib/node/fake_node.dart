@@ -307,6 +307,66 @@ class FakeNode implements NodeClient {
     }
   }
 
+  var _inbox = 'C:/Users/me/Downloads/LocalDrop';
+  var _sent = 0;
+
+  @override
+  Future<String> send(String device, List<String> paths) async {
+    if (paths.isEmpty) throw StateError('nothing to send');
+    final names = [
+      for (final p in paths)
+        p.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).last,
+    ];
+    final id = (++_sent).toRadixString(16).padLeft(32, 'e');
+    final online = _devices[device]?.presence == Presence.online;
+    final job = _job(
+      id,
+      device,
+      Direction.outgoing,
+      names.length == 1
+          ? names.first
+          : '${names.first} and ${names.length - 1} more',
+      names.length * 3,
+      names.length * 24000000,
+      JobState.waiting,
+      deferred: !online,
+    );
+    _emit(JobAdded(job));
+    if (_canRun(job)) _setState(id, JobState.inProgress);
+    return id;
+  }
+
+  @override
+  Future<List<JobFile>> jobFiles(String id) async {
+    final j = _jobs[id];
+    if (j == null) throw StateError('no such job');
+    final each = j.filesTotal == 0 ? 0 : j.bytesTotal ~/ j.filesTotal;
+    final doneCount = each == 0 ? 0 : j.bytesDone ~/ each;
+    return [
+      for (var i = 0; i < j.filesTotal; i++)
+        JobFile(
+          index: i,
+          path: '${j.name}/file ${i + 1}.jpg',
+          size: each,
+          state: j.state == JobState.completed || i < doneCount
+              ? FileState.done
+              : j.state == JobState.completedWithErrors && i == j.filesTotal - 1
+              ? FileState.skipped
+              : FileState.waiting,
+          reason:
+              j.state == JobState.completedWithErrors && i == j.filesTotal - 1
+              ? 'changed'
+              : '',
+        ),
+    ];
+  }
+
+  @override
+  Future<String> inboxDir() async => _inbox;
+
+  @override
+  Future<void> setInboxDir(String dir) async => _inbox = dir;
+
   @override
   Future<void> jobAction(String id, JobAction action) async {
     final job = _jobs[id];

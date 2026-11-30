@@ -101,8 +101,11 @@ List<JobAction> actionsFor(JobView j) => switch (j.state) {
   JobState.lowSpace ||
   JobState.sourceChanged => [JobAction.cancel],
   JobState.noAnswer => [JobAction.offerAgain, JobAction.clear],
-  JobState.completedWithErrors ||
-  JobState.failed => [JobAction.retryFailed, JobAction.clear],
+  // Only the sender can send the files again.
+  JobState.completedWithErrors when j.direction == Direction.outgoing => [
+    JobAction.retryFailed,
+    JobAction.clear,
+  ],
   _ => [JobAction.clear],
 };
 
@@ -118,3 +121,14 @@ String actionLabel(JobAction a, JobView j) => switch (a) {
 };
 
 bool isDestructive(JobAction a) => a == JobAction.cancel;
+
+/// Why a file failed, as the details screen says it (`docs/transfers.md#file-states`).
+String fileReason(String reason) => switch (reason) {
+  'corrupted' => 'corrupted',
+  'locked' => 'in use by another program',
+  'changed' => 'changed while sending',
+  'missing' => 'missing',
+  'read' => "couldn't be read",
+  'write' => "couldn't be written",
+  _ => 'failed',
+};

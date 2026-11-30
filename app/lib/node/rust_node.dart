@@ -103,6 +103,31 @@ class RustNode implements NodeClient {
   Future<void> setDiscovery(bool on) => _guard(() => _n.setDiscovery(on_: on));
 
   @override
+  Future<String> send(String device, List<String> paths) =>
+      _guard(() => _n.send(device: device, paths: paths));
+
+  @override
+  Future<List<JobFile>> jobFiles(String id) async =>
+      _sync(() => _n.jobFiles(id: id))
+          .map(
+            (f) => JobFile(
+              index: f.index,
+              path: f.path,
+              size: f.size.toInt(),
+              state: FileState.values.byName(f.state.name),
+              reason: f.reason,
+            ),
+          )
+          .toList();
+
+  @override
+  Future<String> inboxDir() async => _sync(() => _n.inboxDir());
+
+  @override
+  Future<void> setInboxDir(String dir) async =>
+      _sync(() => _n.setInboxDir(dir: dir));
+
+  @override
   Future<void> jobAction(String id, JobAction action) async => _sync(
     () => _n.jobAction(
       id: id,

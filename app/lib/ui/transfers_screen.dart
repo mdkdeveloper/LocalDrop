@@ -5,6 +5,7 @@ import '../node/models.dart';
 import '../theme/theme.dart';
 import 'dialogs.dart';
 import 'format.dart';
+import 'job_details.dart';
 import 'settings_screen.dart';
 import 'widgets.dart';
 
@@ -214,7 +215,7 @@ class _TransfersScreenState extends State<TransfersScreen> {
                           shortState(j.state),
                           tone: toneFor(j.state),
                         ),
-                        onTap: () => showJobMenu(context, j),
+                        onTap: () => openJobDetails(context, j.id),
                       ),
                   ],
                 ),

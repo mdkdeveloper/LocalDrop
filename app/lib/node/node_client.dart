@@ -29,6 +29,19 @@ abstract class NodeClient {
 
   Future<void> setDiscovery(bool on);
 
+  /// Sends files and folders (absolute paths) to a device's inbox: now if it is
+  /// online, otherwise when it is back. Returns the job id; the job arrives as
+  /// `JobAdded`.
+  Future<String> send(String device, List<String> paths);
+
+  /// The files of a job with their state (transfer details).
+  Future<List<JobFile>> jobFiles(String id);
+
+  /// Where received files land.
+  Future<String> inboxDir();
+
+  Future<void> setInboxDir(String dir);
+
   Future<void> jobAction(String id, JobAction action);
 
   Future<void> answerRequest(

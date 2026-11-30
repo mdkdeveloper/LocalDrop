@@ -177,6 +177,57 @@ impl From<ln::JobView> for JobDto {
     }
 }
 
+pub enum FileStateDto {
+    Waiting,
+    Done,
+    Failed,
+    Skipped,
+}
+
+/// One file in the transfer details. `reason` is empty, or why it failed or was skipped:
+/// `corrupted`, `locked`, `write`, `changed`, `missing`, `read`.
+pub struct FileDto {
+    pub index: u32,
+    pub path: String,
+    pub size: u64,
+    pub state: FileStateDto,
+    pub reason: String,
+}
+
+impl From<ln::FileView> for FileDto {
+    fn from(f: ln::FileView) -> Self {
+        use ln::{FileFailReason as F, SkipReason as S};
+        let (state, reason) = match f.state {
+            ln::FileState::Waiting => (FileStateDto::Waiting, ""),
+            ln::FileState::Done => (FileStateDto::Done, ""),
+            ln::FileState::Failed(r) => (
+                FileStateDto::Failed,
+                match r {
+                    F::HashMismatch => "corrupted",
+                    F::TargetLocked => "locked",
+                    F::WriteError => "write",
+                },
+            ),
+            ln::FileState::Skipped(r) => (
+                FileStateDto::Skipped,
+                match r {
+                    S::SourceChanged => "changed",
+                    S::SourceLocked => "locked",
+                    S::SourceMissing => "missing",
+                    S::ReadError => "read",
+                },
+            ),
+        };
+        Self {
+            index: f.index,
+            path: f.path,
+            size: f.size,
+            state,
+            reason: reason.to_owned(),
+        }
+    }
+}
+
 pub enum NetworkTrustDto {
     Trusted,
     NotTrusted,
@@ -698,6 +749,50 @@ impl LdNode {
 
     // -- jobs --
 
+    /// Sends files and folders to a device's inbox: live if it is online, otherwise
+    /// queued until it is. Returns the job id. Scanning a big folder takes a moment, so
+    /// it runs off the UI thread.
+    pub async fn send(&self, device: String, paths: Vec<String>) -> Result<String> {
+        let node = Arc::clone(&self.node);
+        let target = device_id(&device)?;
+        on_rt(async move {
+            tokio::task::spawn_blocking(move || {
+                node.send(ln::SendRequest {
+                    target,
+                    sources: paths.into_iter().map(Into::into).collect(),
+                    destination: Destination::Inbox,
+                })
+                .map(|id| id.to_string())
+                .map_err(|e| anyhow!("{e}"))
+            })
+            .await
+            .context("send task failed")?
+        })
+        .await
+    }
+
+    /// The files of a job and how each one went (transfer details).
+    #[frb(sync)]
+    pub fn job_files(&self, id: String) -> Result<Vec<FileDto>> {
+        Ok(self
+            .node
+            .job_files(job_id(&id)?)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    /// Where received files land.
+    #[frb(sync)]
+    pub fn inbox_dir(&self) -> String {
+        self.node.inbox_dir().to_string_lossy().into_owned()
+    }
+
+    #[frb(sync)]
+    pub fn set_inbox_dir(&self, dir: String) -> Result<()> {
+        Ok(self.node.set_inbox_dir(dir.into())?)
+    }
+
     #[frb(sync)]
     pub fn jobs(&self) -> Result<Vec<JobDto>> {
         Ok(self.node.jobs()?.into_iter().map(Into::into).collect())
@@ -717,7 +812,7 @@ impl LdNode {
         Ok(self.node.job_action(job_id(&id)?, a)?)
     }
 
-    /// Accept / decline an incoming job (needs the transfer engine, M3).
+    /// Accept / decline an incoming job; `always` accepts this device without asking.
     #[frb(sync)]
     pub fn answer_request(&self, id: String, accept: bool, always: bool) -> Result<()> {
         Ok(self

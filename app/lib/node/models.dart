@@ -60,6 +60,31 @@ enum JobAction {
   clear,
 }
 
+/// What happened to one file of a job (`FileState` in localdrop-node).
+enum FileState { waiting, done, failed, skipped }
+
+/// One file in the transfer details (`FileView` in localdrop-node).
+class JobFile {
+  const JobFile({
+    required this.index,
+    required this.path,
+    required this.size,
+    required this.state,
+    this.reason = '',
+  });
+
+  final int index;
+
+  /// Relative path inside the job, `/`-separated.
+  final String path;
+  final int size;
+  final FileState state;
+
+  /// Why it failed or was skipped: `corrupted`, `locked`, `write`, `changed`,
+  /// `missing`, `read`; empty otherwise.
+  final String reason;
+}
+
 /// `Destination` in localdrop-protocol.
 sealed class Destination {
   const Destination();

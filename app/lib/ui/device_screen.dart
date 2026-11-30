@@ -1,3 +1,4 @@
+import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
@@ -46,14 +47,7 @@ class DeviceScreen extends StatelessWidget {
                 ],
               ),
             ),
-            Tooltip(
-              message: 'Picking files needs the Rust bridge (M2)',
-              child: FilledButton.icon(
-                onPressed: null,
-                icon: const Icon(Icons.upload_file),
-                label: Text(online ? 'Send files…' : 'Queue files…'),
-              ),
-            ),
+            SendButton(device: id, online: online),
           ],
         ),
         if (!online) ...[
@@ -96,6 +90,60 @@ class DeviceScreen extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// *Send files…* / *Send folder…* (`send` / `d-send`): picks with the system dialog and
+/// sends to the device's inbox, or queues for it while it is offline.
+class SendButton extends StatelessWidget {
+  const SendButton({super.key, required this.device, required this.online});
+  final String device;
+  final bool online;
+
+  Future<void> _pick(BuildContext context, {required bool folder}) async {
+    final s = AppScope.of(context);
+    final List<String> paths;
+    try {
+      if (folder) {
+        final dir = await getDirectoryPath(confirmButtonText: 'Send');
+        paths = [?dir];
+      } else {
+        final files = await openFiles(confirmButtonText: 'Send');
+        paths = [for (final f in files) f.path];
+      }
+    } on UnimplementedError {
+      s.reportError(
+        "This platform can't pick ${folder ? 'folders' : 'files'} here.",
+      );
+      return;
+    }
+    if (paths.isEmpty) return;
+    await s.send(device, paths);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final verb = online ? 'Send' : 'Queue';
+    return MenuAnchor(
+      menuChildren: [
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.description_outlined),
+          onPressed: () => _pick(context, folder: false),
+          child: Text('$verb files…'),
+        ),
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.folder_outlined),
+          onPressed: () => _pick(context, folder: true),
+          child: Text('$verb a folder…'),
+        ),
+      ],
+      builder: (context, controller, _) => FilledButton.icon(
+        onPressed: () =>
+            controller.isOpen ? controller.close() : controller.open(),
+        icon: const Icon(Icons.upload_file),
+        label: Text('$verb…'),
+      ),
     );
   }
 }

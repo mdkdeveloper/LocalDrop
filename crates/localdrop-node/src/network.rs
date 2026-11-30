@@ -184,6 +184,8 @@ pub(crate) struct Shared {
     pub free_space: Mutex<FreeSpaceFn>,
     /// How often a job paused for low space checks again.
     pub low_space_recheck: Duration,
+    /// How long an incoming request waits for the user.
+    pub accept_timeout: Duration,
     /// Crash recovery ran (once per node).
     pub recovered: AtomicBool,
     /// Receive folders and accept policy.
@@ -237,6 +239,7 @@ impl Shared {
                 Ok((fs4::available_space(dir)?, fs4::total_space(dir)?))
             })),
             low_space_recheck: crate::transfers::LOW_SPACE_RECHECK,
+            accept_timeout: crate::transfers::ACCEPT_TIMEOUT,
             recovered: AtomicBool::new(false),
             recv_cfg: Mutex::new(ReceiveConfig {
                 inbox_dir: crate::config::default_inbox(),
@@ -258,6 +261,7 @@ impl Shared {
     ) -> Self {
         self.free_space = Mutex::new(Box::new(f));
         self.low_space_recheck = recheck;
+        self.accept_timeout = recheck * 10;
         self
     }
 
