@@ -45,6 +45,10 @@ quinn = { version = "0.11", default-features = false, features = ["runtime-tokio
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
 
+# Storage
+redb = "2"
+fs4 = "1"
+
 # Runtime / app
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 thiserror = "2"

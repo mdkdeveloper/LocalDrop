@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use localdrop_core::JobId;
 use localdrop_engine::send::file_mtime_ms;
 use localdrop_engine::{
-    Limits, ReceivePlan, SourceFile, TargetFile, Unit, plan_units, read_unit_header, receive_unit,
-    send_unit,
+    Limits, ReceivePlan, Resumable, SourceFile, TargetFile, Unit, plan_units, read_unit_header,
+    receive_unit, resume_unit, send_unit,
 };
 use localdrop_protocol::{EntryKind, FileFailReason, ManifestEntry, SkipReason, UnitHeader};
 
@@ -81,6 +81,29 @@ fn plan_for(job: &Job, dest: &Path) -> Arc<ReceivePlan> {
             })
             .collect(),
         written: AtomicU64::new(0),
+        resume: HashMap::new(),
+        checkpoint: None,
+    })
+}
+
+type Saved = Arc<std::sync::Mutex<HashMap<u32, Resumable>>>;
+
+/// A plan that records checkpoints and continues from `saved`.
+fn resumable_plan(job: &Job, dest: &Path, saved: &Saved) -> Arc<ReceivePlan> {
+    let plan = Arc::try_unwrap(plan_for(job, dest)).unwrap();
+    let sink = Arc::clone(saved);
+    Arc::new(ReceivePlan {
+        resume: saved.lock().unwrap().clone(),
+        checkpoint: Some(Box::new(move |i, temp, segs| {
+            sink.lock().unwrap().insert(
+                i,
+                Resumable {
+                    temp: temp.to_owned(),
+                    segments: segs.to_vec(),
+                },
+            );
+        })),
+        ..plan
     })
 }
 
@@ -102,7 +125,7 @@ async fn encode(job: &Job, unit: &Unit, limits: Limits) -> (Vec<u8>, Vec<(u32, S
         job_id: job.id,
         unit: unit.number,
         kind: unit.kind,
-        first_segment: 0,
+        first_segment: unit.first_segment,
     };
     let mut out = Vec::new();
     let sent = AtomicU64::new(0);
@@ -135,9 +158,16 @@ fn ldparts(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Pseudo-random bytes without a short period, so a 16-byte window is unique.
 fn data(len: usize, seed: u8) -> Vec<u8> {
+    let mut x = 0x9e37_79b9_7f4a_7c15u64 ^ u64::from(seed);
     (0..len)
-        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
         .collect()
 }
 
@@ -266,5 +296,72 @@ async fn broken_stream_leaves_no_temp_files() {
         !dest.join("a.bin").exists(),
         "nothing is finalized before the unit ends"
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_large_file_continues_from_its_last_checkpoint() {
+    let root = tempdir();
+    let (src, dest) = (root.join("src"), root.join("dest"));
+    let limits = small_limits();
+    let content = data(100_000, 6); // 10 segments of 10 000
+    let j = job(&src, &[("big.bin", content.clone())]);
+    let units = plan_units(&j.manifest, &HashSet::new(), &limits, 0);
+    let saved: Saved = Arc::default();
+
+    let (bytes, _) = encode(&j, &units[0], limits).await;
+    let cut = &bytes[..bytes.len() / 2];
+    assert!(
+        decode(cut, resumable_plan(&j, &dest, &saved), limits)
+            .await
+            .is_err()
+    );
+    let partial = saved.lock().unwrap()[&0].clone();
+    let n = partial.segments.len() as u64;
+    assert!((3..=5).contains(&n), "{n} segments verified");
+    assert!(partial.temp.exists(), "a checkpointed temp file survives");
+
+    // The sender continues at segment n; the result is the whole file.
+    let (bytes, _) = encode(&j, &resume_unit(0, n, 1), limits).await;
+    assert!(bytes.len() < 100_000 - 10_000 * n as usize + 2_000);
+    let out = decode(&bytes, resumable_plan(&j, &dest, &saved), limits)
+        .await
+        .unwrap();
+    assert_eq!(out.ok.len(), 1, "{out:?}");
+    assert_eq!(fs::read(dest.join("big.bin")).unwrap(), content);
+    assert!(ldparts(&dest).is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_segment_is_sent_again_alone() {
+    let root = tempdir();
+    let (src, dest) = (root.join("src"), root.join("dest"));
+    let limits = small_limits();
+    let content = data(100_000, 7);
+    let j = job(&src, &[("big.bin", content.clone())]);
+    let units = plan_units(&j.manifest, &HashSet::new(), &limits, 0);
+    let saved: Saved = Arc::default();
+
+    let (mut bytes, _) = encode(&j, &units[0], limits).await;
+    let pos = bytes
+        .windows(16)
+        .position(|w| w == &content[61_000..61_016])
+        .unwrap();
+    bytes[pos] ^= 1; // segment 6
+    let out = decode(&bytes, resumable_plan(&j, &dest, &saved), limits)
+        .await
+        .unwrap();
+    assert!(out.ok.is_empty());
+    assert_eq!(out.kept, [(0, 6)]);
+    assert_eq!(out.failed[0].reason, FileFailReason::HashMismatch);
+    assert_eq!(saved.lock().unwrap()[&0].segments.len(), 6);
+
+    let (bytes, _) = encode(&j, &resume_unit(0, 6, 1), limits).await;
+    let out = decode(&bytes, resumable_plan(&j, &dest, &saved), limits)
+        .await
+        .unwrap();
+    assert_eq!(out.ok.len(), 1, "{out:?}");
+    assert_eq!(fs::read(dest.join("big.bin")).unwrap(), content);
     fs::remove_dir_all(root).unwrap();
 }

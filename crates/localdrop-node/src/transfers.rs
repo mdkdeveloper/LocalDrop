@@ -12,8 +12,12 @@
 //! and answered with `UnitDone`; once every file has an outcome the receiver sends
 //! `JobDone`.
 //!
-//! The receiver's per-file state lives in memory for now; `redb` (M3b) makes it survive
-//! a restart.
+//! The receiver's per-file state ([`ReceiverState`]) is kept in the store, so a job
+//! continues after a disconnect or a restart of either side: finished files are skipped
+//! and a partly written file continues at its first unverified segment
+//! (`JobAccept::resume`). A segment whose hash fails is sent again on its own
+//! (`SegmentFailed`). Before data moves, and after every unit, the receiver checks the
+//! free space and pauses the job (`JobPending{LowSpace}`) before the disk is full.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -23,15 +27,17 @@ use std::time::{Duration, Instant};
 
 use localdrop_core::{AcceptPolicy, AcceptSettings, DeviceId, Error, JobId, Result};
 use localdrop_engine::{
-    Limits, MAX_ATTEMPTS, ReceivePlan, SourceFile, TargetFile, Unit, UnitOutcome, plan_units,
-    read_unit_header, receive_unit, send_unit,
+    Checkpoint, Limits, MAX_ATTEMPTS, ReceivePlan, Resumable, SourceFile, TargetFile, Unit,
+    UnitOutcome, plan_units, read_unit_header, receive_unit, resume_unit, send_unit,
 };
 use localdrop_protocol::{
     ControlMessage, Destination, EntryKind, FailedFile, FileFailReason, MAX_MANIFEST_ENTRIES,
-    ManifestEntry, PendingReason, RejectReason, SkipReason, UnitHeader, check_path_len,
-    manifest_chunks, sanitize_file_name,
+    ManifestEntry, PendingReason, RejectReason, ResumePoint, SkipReason, UnitHeader,
+    check_path_len, manifest_chunks, sanitize_file_name,
 };
-use localdrop_store::{Direction, Job, JobEntry, JobState, SourceStorage};
+use localdrop_store::{
+    Direction, Job, JobEntry, JobState, PartialFile, ReceiverState, SourceStorage,
+};
 use localdrop_transport::{RecvStream, Session, code};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
@@ -42,6 +48,11 @@ use crate::{NodeEvent, drop_cache, now_unix};
 
 /// How often receivers report progress (`Progress`, ~4 per second).
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// The receiver keeps at least max(1 GiB, 2 % of the volume) free
+/// (`docs/transfers.md#disk-and-file-system-checks-before-any-data-is-sent`).
+const SPACE_MARGIN_MIN: u64 = 1024 * 1024 * 1024;
+/// How often a job paused for low space checks again.
+pub(crate) const LOW_SPACE_RECHECK: Duration = Duration::from_secs(30);
 
 /// A request to the task serving one device.
 #[derive(Debug)]
@@ -63,48 +74,76 @@ pub(crate) struct ReceiveConfig {
     pub accept: AcceptSettings,
 }
 
-/// What the receiver knows about an incoming job, across reconnects.
-#[derive(Debug, Default)]
-pub(crate) struct Inbound {
-    root: Option<PathBuf>,
-    entries: Vec<ManifestEntry>,
-    done: HashMap<u32, PathBuf>,
-    failed: HashMap<u32, FileFailReason>,
-    attempts: HashMap<u32, u8>,
-    skipped: HashMap<u32, SkipReason>,
-    accepted: bool,
+fn file_entries(job: &Job) -> impl Iterator<Item = &ManifestEntry> {
+    job.entries
+        .iter()
+        .map(|e| &e.manifest)
+        .filter(|m| m.kind == EntryKind::File)
 }
 
-impl Inbound {
-    fn finished_bytes(&self) -> u64 {
-        self.entries
-            .iter()
-            .filter(|e| self.done.contains_key(&e.index))
-            .map(|e| e.size)
-            .sum()
-    }
+/// Files that need no more data: received, failed for good, or given up by the sender.
+fn settled(st: &ReceiverState) -> HashSet<u32> {
+    st.done
+        .keys()
+        .chain(st.failed.keys())
+        .chain(st.skipped.keys())
+        .copied()
+        .collect()
+}
 
-    /// Files that need no more data: received, failed for good, or given up by the sender.
-    fn settled(&self) -> HashSet<u32> {
-        self.done
-            .keys()
-            .chain(self.failed.keys())
-            .chain(self.skipped.keys())
-            .copied()
-            .collect()
-    }
+fn all_settled(st: &ReceiverState, job: &Job) -> bool {
+    let settled = settled(st);
+    file_entries(job).all(|e| settled.contains(&e.index))
+}
 
-    fn all_settled(&self) -> bool {
-        let settled = self.settled();
-        self.entries
-            .iter()
-            .filter(|e| e.kind == EntryKind::File)
-            .all(|e| settled.contains(&e.index))
-    }
+fn partial_bytes(st: &ReceiverState, seg_len: u64) -> u64 {
+    st.partial
+        .values()
+        .map(|p| p.segments.len() as u64 * seg_len)
+        .sum()
+}
 
-    fn with_errors(&self) -> bool {
-        !self.failed.is_empty() || !self.skipped.is_empty()
+/// Bytes on disk for the job: finished files plus verified parts.
+fn received_bytes(st: &ReceiverState, job: &Job, seg_len: u64) -> u64 {
+    let done: u64 = file_entries(job)
+        .filter(|e| st.done.contains_key(&e.index))
+        .map(|e| e.size)
+        .sum();
+    done + partial_bytes(st, seg_len)
+}
+
+/// Bytes still to be written.
+fn remaining_bytes(st: &ReceiverState, job: &Job, seg_len: u64) -> u64 {
+    let settled = settled(st);
+    let open: u64 = file_entries(job)
+        .filter(|e| !settled.contains(&e.index))
+        .map(|e| e.size)
+        .sum();
+    open.saturating_sub(partial_bytes(st, seg_len))
+}
+
+fn with_errors(st: &ReceiverState) -> bool {
+    !st.failed.is_empty() || !st.skipped.is_empty()
+}
+
+/// Deletes temp files, retrying for a while: a receive task that was just stopped may
+/// still hold one open (Windows can't delete open files).
+fn delete_later(temps: Vec<PathBuf>) {
+    if temps.is_empty() {
+        return;
     }
+    tokio::task::spawn_blocking(move || {
+        for t in temps {
+            for _ in 0..20 {
+                match std::fs::remove_file(&t) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    _ => break,
+                }
+            }
+        }
+    });
 }
 
 impl Shared {
@@ -127,6 +166,58 @@ impl Shared {
     pub(crate) fn link_cmd(&self, peer: &DeviceId, cmd: LinkCmd) {
         if let Some((_, tx)) = self.links.lock().expect("poisoned").get(peer) {
             let _ = tx.send(cmd);
+        }
+    }
+
+    /// Reads, changes and saves an incoming job's receiver state.
+    pub(crate) fn update_recv<R>(
+        &self,
+        id: &JobId,
+        f: impl FnOnce(&mut ReceiverState) -> R,
+    ) -> Option<R> {
+        let _guard = self.recv_lock.lock().expect("poisoned");
+        let mut st = self.store.receiver_state(id).ok().flatten()?;
+        let r = f(&mut st);
+        if let Err(e) = self.store.put_receiver_state(id, &st) {
+            tracing::warn!(%id, "can't save the receiver state: {e}");
+        }
+        Some(r)
+    }
+
+    /// Once per node, at start: jobs that were running wait for their device again, and
+    /// temp files of jobs that ended or no longer exist are deleted
+    /// (`docs/receiving.md#resume-cancel-crash-recovery`).
+    pub(crate) fn recover(&self) {
+        if self.recovered.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        for j in self.store.jobs().unwrap_or_default() {
+            let reset = match j.state {
+                JobState::InProgress | JobState::LowSpace => true,
+                JobState::AwaitingAccept => j.direction == Direction::Outgoing,
+                _ => false,
+            };
+            if reset {
+                let _ = self.store.set_state(&j.id, JobState::Waiting);
+            }
+        }
+        for (id, mut st) in self.store.receiver_states().unwrap_or_default() {
+            let job = self.store.job(&id).ok().flatten();
+            if job.as_ref().is_some_and(|j| j.state.is_active()) {
+                continue;
+            }
+            for p in std::mem::take(&mut st.partial).into_values() {
+                tracing::info!(temp = %p.temp.display(), "deleting the part of a job that ended");
+                let _ = std::fs::remove_file(&p.temp);
+            }
+            let completed = job.is_some_and(|j| {
+                matches!(j.state, JobState::Completed | JobState::CompletedWithErrors)
+            });
+            let _ = if completed {
+                self.store.put_receiver_state(&id, &st)
+            } else {
+                self.store.remove_receiver_state(&id)
+            };
         }
     }
 
@@ -162,6 +253,8 @@ struct OutJob {
     attempts: HashMap<u32, u8>,
     skipped: HashMap<u32, SkipReason>,
     failed: HashMap<u32, FileFailReason>,
+    /// `SegmentFailed`: where a file is sent again from.
+    resume_at: HashMap<u32, u64>,
     sent: Arc<AtomicU64>,
 }
 
@@ -212,6 +305,8 @@ struct Link {
     receiving: Vec<Receiving>,
     reported: HashMap<JobId, u64>,
     speeds: HashMap<JobId, Speed>,
+    /// Incoming jobs paused for low space, and when they were last checked.
+    low_space: HashMap<JobId, Instant>,
 }
 
 impl Link {
@@ -233,6 +328,7 @@ impl Link {
             receiving: Vec::new(),
             reported: HashMap::new(),
             speeds: HashMap::new(),
+            low_space: HashMap::new(),
         }
     }
 
@@ -292,23 +388,32 @@ impl Link {
 
     /// Offers the next job or starts the next unit, in queue order.
     async fn pump(&mut self) {
-        let Ok(queue) = self.shared.store.queue(&self.peer, Direction::Outgoing) else {
+        // Headers only: the manifest is loaded for the job that needs it.
+        let Ok(queue) = self
+            .shared
+            .store
+            .queue_headers(&self.peer, Direction::Outgoing)
+        else {
             return;
         };
-        for job in queue {
-            if job.state == JobState::Paused {
+        for head in queue {
+            if head.state == JobState::Paused || self.held.contains(&head.id) {
                 continue;
             }
-            if self.out.contains_key(&job.id) {
-                if self.in_flight.is_none() {
-                    self.start_unit(&job);
+            if let Some(o) = self.out.get(&head.id) {
+                if self.in_flight.is_none() && !o.units.is_empty() {
+                    if let Some(job) = self.job(&head.id) {
+                        self.start_unit(&job);
+                    }
                 }
                 continue;
             }
-            if self.held.contains(&job.id) || self.offered.is_some() {
+            if self.offered.is_some() {
                 continue;
             }
-            self.offer(&job).await;
+            if let Some(job) = self.job(&head.id) {
+                self.offer(&job).await;
+            }
         }
     }
 
@@ -354,7 +459,7 @@ impl Link {
             job_id: job.id,
             unit: unit.number,
             kind: unit.kind,
-            first_segment: 0,
+            first_segment: unit.first_segment,
         };
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
         self.in_flight = Some(InFlight {
@@ -401,24 +506,32 @@ impl Link {
         });
     }
 
-    fn accepted(&mut self, id: JobId, skip: &[u32]) {
+    /// Plans the job's units from what the receiver still needs. A job accepted again
+    /// (after low space, or offered again) keeps its attempts and failures.
+    fn accepted(&mut self, id: JobId, skip: &[u32], resume: Option<ResumePoint>) {
         let Some(job) = self.job(&id) else { return };
         let manifest: Vec<_> = job.entries.iter().map(|e| e.manifest.clone()).collect();
-        let skip: HashSet<u32> = skip.iter().copied().collect();
-        let units = plan_units(&manifest, &skip, &self.limits, 0);
-        tracing::info!(%id, units = units.len(), skipped = skip.len(), "job accepted");
-        self.out.insert(
-            id,
-            OutJob {
-                next_unit: units.len() as u32,
-                units: units.into(),
-                manifest,
-                attempts: HashMap::new(),
-                skipped: HashMap::new(),
-                failed: HashMap::new(),
-                sent: Arc::new(AtomicU64::new(0)),
-            },
-        );
+        let mut skip: HashSet<u32> = skip.iter().copied().collect();
+        let mut units = Vec::new();
+        if let Some(r) = resume.filter(|r| (r.file_index as usize) < manifest.len()) {
+            skip.insert(r.file_index);
+            units.push(resume_unit(r.file_index, r.segment, 0));
+        }
+        let first = units.len() as u32;
+        units.extend(plan_units(&manifest, &skip, &self.limits, first));
+        tracing::info!(%id, units = units.len(), skipped = skip.len(), ?resume, "job accepted");
+        let o = self.out.entry(id).or_insert_with(|| OutJob {
+            manifest,
+            units: VecDeque::new(),
+            next_unit: 0,
+            attempts: HashMap::new(),
+            skipped: HashMap::new(),
+            failed: HashMap::new(),
+            resume_at: HashMap::new(),
+            sent: Arc::new(AtomicU64::new(0)),
+        });
+        o.next_unit = units.len() as u32;
+        o.units = units.into();
         if job.state != JobState::Paused {
             self.shared.set_job_state(&id, JobState::InProgress);
         }
@@ -447,6 +560,20 @@ impl Link {
                 o.failed.insert(f.index, f.reason);
             }
         }
+        // Files with a kept verified start continue there; the rest start over.
+        let mut whole = HashSet::new();
+        for i in again {
+            match o.resume_at.remove(&i) {
+                Some(segment) => {
+                    o.units.push_back(resume_unit(i, segment, o.next_unit));
+                    o.next_unit += 1;
+                }
+                None => {
+                    whole.insert(i);
+                }
+            }
+        }
+        let again = whole;
         if !again.is_empty() {
             let skip: HashSet<u32> = o
                 .manifest
@@ -545,7 +672,14 @@ impl Link {
                     .await;
                 }
                 _ => {
-                    let accepted = self.inbound(&id, |i| i.accepted).unwrap_or(false);
+                    let st = self.shared.store.receiver_state(&id).ok().flatten();
+                    if st.is_none() {
+                        let _ = self
+                            .shared
+                            .store
+                            .put_receiver_state(&id, &ReceiverState::default());
+                    }
+                    let accepted = st.is_some_and(|s| s.accepted);
                     if accepted {
                         self.accept(id).await;
                     } else {
@@ -581,13 +715,10 @@ impl Link {
                     tracing::warn!(%id, "can't store the incoming job: {e}");
                     return;
                 }
-                self.shared.inbound.lock().expect("poisoned").insert(
-                    id,
-                    Inbound {
-                        entries: offer.entries.clone(),
-                        ..Inbound::default()
-                    },
-                );
+                let _ = self
+                    .shared
+                    .store
+                    .put_receiver_state(&id, &ReceiverState::default());
                 let Some(job) = self.job(&id) else { return };
                 self.shared.emit(NodeEvent::JobAdded {
                     job: JobView::from(&job),
@@ -638,22 +769,19 @@ impl Link {
         }
     }
 
-    fn inbound<R>(&self, id: &JobId, f: impl FnOnce(&mut Inbound) -> R) -> Option<R> {
-        self.shared
-            .inbound
-            .lock()
-            .expect("poisoned")
-            .get_mut(id)
-            .map(f)
-    }
-
-    /// Chooses the folder, creates the job's folders and sends `JobAccept`.
+    /// Chooses the folder, creates the job's folders, checks the free space and sends
+    /// `JobAccept` with what is there already: finished files to skip and the partly
+    /// written file to continue.
     async fn accept(&mut self, id: JobId) {
         let Some(job) = self.job(&id) else { return };
         let cfg = self.shared.recv_cfg.lock().expect("poisoned").clone();
-        let prepared = self.inbound(&id, |i| prepare(i, &job, &cfg)).transpose();
-        let (root, settled, finished) = match prepared {
-            Ok(Some(x)) => x,
+        let seg_len = self.limits.segment_len.max(1);
+        let prepared = self
+            .shared
+            .update_recv(&id, |st| prepare(st, &job, &cfg, seg_len))
+            .transpose();
+        let p = match prepared {
+            Ok(Some(p)) => p,
             Ok(None) => return,
             Err(e) => {
                 tracing::warn!(%id, "can't prepare the destination: {e}");
@@ -669,18 +797,42 @@ impl Link {
                 return;
             }
         };
-        let files: HashMap<u32, TargetFile> = job
-            .entries
-            .iter()
-            .filter(|e| e.manifest.kind == EntryKind::File)
-            .filter_map(|e| {
+        if let Some((free, needed)) = self.short_of_space(&p.root, p.needed) {
+            if p.started {
+                self.pause_low_space(id, free, needed).await;
+            } else {
+                tracing::info!(%id, free, needed, "not enough space; rejecting");
+                self.shared.emit(NodeEvent::Error {
+                    message: format!(
+                        "Not enough space for “{}”: {} MB free, {} MB needed",
+                        job.name,
+                        free / 1_000_000,
+                        needed / 1_000_000
+                    ),
+                });
+                self.send(ControlMessage::JobReject {
+                    job_id: id,
+                    reason: RejectReason::NoSpace,
+                })
+                .await;
+                self.shared.set_job_state(&id, JobState::Failed);
+                let _ = self.shared.store.remove_receiver_state(&id);
+                if p.root != cfg.inbox_dir {
+                    let _ = std::fs::remove_dir(&p.root); // only if still empty
+                }
+            }
+            return;
+        }
+        let root = p.root.clone();
+        let files: HashMap<u32, TargetFile> = file_entries(&job)
+            .filter_map(|m| {
                 Some((
-                    e.manifest.index,
+                    m.index,
                     TargetFile {
-                        path: target_path(&root, &e.manifest.path)?,
-                        size: e.manifest.size,
-                        mtime_unix_ms: e.manifest.mtime_unix_ms,
-                        executable: e.manifest.executable,
+                        path: target_path(&root, &m.path)?,
+                        size: m.size,
+                        mtime_unix_ms: m.mtime_unix_ms,
+                        executable: m.executable,
                     },
                 ))
             })
@@ -692,26 +844,69 @@ impl Link {
                 }
             }
         });
+        let shared = Arc::clone(&self.shared);
+        let checkpoint: Checkpoint = Box::new(move |index, temp, segments| {
+            shared.update_recv(&id, |st| {
+                st.partial.insert(
+                    index,
+                    PartialFile {
+                        temp: temp.to_owned(),
+                        segments: segments.to_vec(),
+                    },
+                );
+            });
+        });
         self.plans.lock().expect("poisoned").insert(
             id,
             Arc::new(ReceivePlan {
                 job_id: id,
                 files,
-                written: AtomicU64::new(finished),
+                written: AtomicU64::new(p.received),
+                resume: p.resume,
+                checkpoint: Some(checkpoint),
             }),
         );
-        let mut skip: Vec<u32> = settled.into_iter().collect();
-        skip.sort_unstable();
+        self.low_space.remove(&id);
         self.send(ControlMessage::JobAccept {
             job_id: id,
-            skip,
-            resume: None,
+            skip: p.skip,
+            resume: p.resume_point,
         })
         .await;
         if job.state != JobState::Paused {
             self.shared.set_job_state(&id, JobState::InProgress);
         }
         self.check_done(id).await;
+    }
+
+    /// `Some((free, needed))` if the destination can't take `needed` more bytes and
+    /// still keep the safety margin.
+    fn short_of_space(&self, dir: &Path, needed: u64) -> Option<(u64, u64)> {
+        let (free, total) = match (self.shared.free_space.lock().expect("poisoned"))(dir) {
+            Ok(x) => x,
+            Err(e) => {
+                tracing::debug!(dir = %dir.display(), "free space unknown: {e}");
+                return None;
+            }
+        };
+        let margin = (total / 50).max(SPACE_MARGIN_MIN);
+        (free < needed.saturating_add(margin)).then_some((free, needed))
+    }
+
+    /// Holds a running incoming job until there is space again
+    /// (`docs/transfers.md#running-out-of-space`).
+    async fn pause_low_space(&mut self, id: JobId, free: u64, needed: u64) {
+        if self.low_space.insert(id, Instant::now()).is_some() {
+            return; // already paused and told to this session
+        }
+        tracing::info!(%id, free, needed, "low on space; pausing");
+        self.send(ControlMessage::JobPending {
+            job_id: id,
+            reason: PendingReason::LowSpace { free, needed },
+        })
+        .await;
+        self.shared.set_job_state(&id, JobState::LowSpace);
+        self.shared.emit(NodeEvent::LowSpace { id, free, needed });
     }
 
     fn on_stream(&mut self, mut stream: RecvStream) {
@@ -771,23 +966,49 @@ impl Link {
                 return;
             }
         };
-        let mut failed = out.failed.clone();
-        self.inbound(&id, |i| {
-            for (index, path) in &out.ok {
-                i.done.insert(*index, path.clone());
-            }
-            for (index, why) in &out.skipped {
-                i.skipped.insert(*index, *why);
-            }
-            for f in &mut failed {
-                let n = i.attempts.entry(f.index).or_insert(0);
-                *n += 1;
-                if f.reason != FileFailReason::HashMismatch || *n >= MAX_ATTEMPTS {
-                    i.failed.insert(f.index, f.reason);
+        let kept: HashMap<u32, u64> = out.kept.iter().copied().collect();
+        let failed = out.failed.clone();
+        let mut gone = Vec::new();
+        let resend = self
+            .shared
+            .update_recv(&id, |st| {
+                for (index, path) in &out.ok {
+                    st.done.insert(*index, path.clone());
+                    st.partial.remove(index);
                 }
-            }
-        });
+                for (index, why) in &out.skipped {
+                    st.skipped.insert(*index, *why);
+                    st.partial.remove(index);
+                }
+                let mut resend = Vec::new();
+                for f in &failed {
+                    let n = st.attempts.entry(f.index).or_insert(0);
+                    *n += 1;
+                    if f.reason != FileFailReason::HashMismatch || *n >= MAX_ATTEMPTS {
+                        st.failed.insert(f.index, f.reason);
+                        if let Some(p) = st.partial.remove(&f.index) {
+                            gone.push(p.temp);
+                        }
+                    } else if let Some(segment) = kept.get(&f.index) {
+                        resend.push((f.index, *segment));
+                    } else {
+                        st.partial.remove(&f.index);
+                    }
+                }
+                resend
+            })
+            .unwrap_or_default();
+        delete_later(gone);
         tracing::debug!(%id, unit = out.unit, ok = out.ok.len(), failed = failed.len(), "unit received");
+        // Before `UnitDone`, so the sender knows where to continue those files.
+        for (file_index, segment) in resend {
+            self.send(ControlMessage::SegmentFailed {
+                job_id: id,
+                file_index,
+                segment,
+            })
+            .await;
+        }
         self.send(ControlMessage::UnitDone {
             job_id: id,
             unit: out.unit,
@@ -795,22 +1016,40 @@ impl Link {
             files_failed: failed,
         })
         .await;
-        self.check_done(id).await;
+        if self.check_done(id).await {
+            return;
+        }
+        // The space is checked again after every unit.
+        let Some(job) = self.job(&id) else { return };
+        let seg_len = self.limits.segment_len.max(1);
+        let state = self.shared.store.receiver_state(&id).ok().flatten();
+        let Some((root, needed)) =
+            state.and_then(|st| Some((st.root.clone()?, remaining_bytes(&st, &job, seg_len))))
+        else {
+            return;
+        };
+        if let Some((free, needed)) = self.short_of_space(&root, needed) {
+            self.pause_low_space(id, free, needed).await;
+        }
     }
 
-    async fn check_done(&mut self, id: JobId) {
-        let Some((true, errors, bytes)) = self.inbound(&id, |i| {
-            (
-                i.accepted && i.all_settled(),
-                i.with_errors(),
-                i.finished_bytes(),
-            )
-        }) else {
-            return;
+    /// Sends `JobDone` once every file has an outcome. Returns whether it did.
+    async fn check_done(&mut self, id: JobId) -> bool {
+        let Some(job) = self.job(&id) else {
+            return false;
+        };
+        let seg_len = self.limits.segment_len.max(1);
+        let state = self.shared.store.receiver_state(&id).ok().flatten();
+        let Some((errors, bytes)) = state
+            .filter(|st| st.accepted && all_settled(st, &job))
+            .map(|st| (with_errors(&st), received_bytes(&st, &job, seg_len)))
+        else {
+            return false;
         };
         self.plans.lock().expect("poisoned").remove(&id);
         self.reported.remove(&id);
         self.speeds.remove(&id);
+        self.low_space.remove(&id);
         let _ = self.shared.store.set_progress(&id, bytes);
         self.send(ControlMessage::JobDone { job_id: id }).await;
         let state = if errors {
@@ -820,6 +1059,7 @@ impl Link {
         };
         tracing::info!(%id, ?state, "job received");
         self.shared.set_job_state(&id, state);
+        true
     }
 
     // -- Both ----------------------------------------------------------------------------
@@ -872,8 +1112,9 @@ impl Link {
                 reason,
             } => {
                 if self
-                    .inbound(&job_id, |i| {
-                        i.skipped.entry(file_index).or_insert(reason);
+                    .shared
+                    .update_recv(&job_id, |st| {
+                        st.skipped.entry(file_index).or_insert(reason);
                     })
                     .is_some()
                 {
@@ -882,15 +1123,34 @@ impl Link {
             }
 
             // Sender side.
-            ControlMessage::JobAccept { job_id, skip, .. } => {
+            ControlMessage::JobAccept {
+                job_id,
+                skip,
+                resume,
+            } => {
                 if self.offered == Some(job_id) {
                     self.offered = None;
                 }
                 self.held.remove(&job_id);
-                if !self.out.contains_key(&job_id) && self.job(&job_id).is_some() {
-                    self.accepted(job_id, &skip);
+                // With a unit of this job in flight its plan is still right (an accept
+                // that crossed it); otherwise plan from what the receiver says.
+                let busy = self.in_flight.as_ref().is_some_and(|f| f.job == job_id);
+                let ours = self
+                    .job(&job_id)
+                    .is_some_and(|j| j.direction == Direction::Outgoing && j.state.is_active());
+                if ours && !busy {
+                    self.accepted(job_id, &skip, resume);
                 }
                 self.pump().await;
+            }
+            ControlMessage::SegmentFailed {
+                job_id,
+                file_index,
+                segment,
+            } => {
+                if let Some(o) = self.out.get_mut(&job_id) {
+                    o.resume_at.insert(file_index, segment);
+                }
             }
             ControlMessage::JobPending { job_id, reason } => {
                 if self.offered == Some(job_id) {
@@ -1045,7 +1305,12 @@ impl Link {
                 r.abort.abort();
             }
         }
-        self.shared.inbound.lock().expect("poisoned").remove(&id);
+        // Partial files of a cancelled job go; finished ones stay.
+        if let Ok(Some(st)) = self.shared.store.receiver_state(&id) {
+            delete_later(st.partial.into_values().map(|p| p.temp).collect());
+        }
+        let _ = self.shared.store.remove_receiver_state(&id);
+        self.low_space.remove(&id);
         self.reported.remove(&id);
         self.speeds.remove(&id);
     }
@@ -1087,7 +1352,7 @@ impl Link {
                         reason: RejectReason::Declined,
                     })
                     .await;
-                    self.shared.inbound.lock().expect("poisoned").remove(&id);
+                    let _ = self.shared.store.remove_receiver_state(&id);
                     self.shared.set_job_state(&id, JobState::Rejected);
                 }
             }
@@ -1114,6 +1379,19 @@ impl Link {
     /// Receiver: `Progress` to the sender and `JobProgress` to the UI for every job
     /// whose byte count moved.
     async fn report_progress(&mut self) {
+        // Jobs paused for low space look again now and then.
+        let recheck = self.shared.low_space_recheck;
+        let due: Vec<JobId> = self
+            .low_space
+            .iter()
+            .filter(|(_, t)| t.elapsed() >= recheck)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            self.low_space.insert(id, Instant::now());
+            self.accept(id).await;
+        }
+
         let plans: Vec<_> = self
             .plans
             .lock()
@@ -1227,14 +1505,32 @@ fn target_path(root: &Path, rel: &str) -> Option<PathBuf> {
     sanitize_file_name(rel).map(|parts| parts.iter().fold(root.to_owned(), |p, c| p.join(c)))
 }
 
-/// Chooses (once) the job's root folder and creates its folders. Returns the root, the
-/// files that need no more data, and the bytes already received.
+/// What [`prepare`] found out.
+struct Prepared {
+    root: PathBuf,
+    skip: Vec<u32>,
+    resume_point: Option<ResumePoint>,
+    resume: HashMap<u32, Resumable>,
+    /// Bytes on disk already (finished files and verified parts).
+    received: u64,
+    /// Bytes still to write.
+    needed: u64,
+    /// Something was received already (low space pauses instead of rejecting).
+    started: bool,
+}
+
+/// Chooses (once) the job's root folder, creates its folders and works out what is
+/// there already. Of the partly written files, one (the protocol has one resume point)
+/// continues if its temp file is still there and long enough; the others are deleted
+/// and start over.
 fn prepare(
-    i: &mut Inbound,
+    st: &mut ReceiverState,
     job: &Job,
     cfg: &ReceiveConfig,
-) -> Result<(PathBuf, HashSet<u32>, u64)> {
-    let root = match &i.root {
+    seg_len: u64,
+) -> Result<Prepared> {
+    let manifest: Vec<&ManifestEntry> = job.entries.iter().map(|e| &e.manifest).collect();
+    let root = match &st.root {
         Some(r) => r.clone(),
         None => {
             let base = if job.deferred {
@@ -1245,8 +1541,7 @@ fn prepare(
                 cfg.inbox_dir.clone()
             };
             std::fs::create_dir_all(&base)?;
-            let tops: HashSet<String> = i
-                .entries
+            let tops: HashSet<String> = manifest
                 .iter()
                 .filter_map(|e| sanitize_file_name(&e.path).and_then(|p| p.into_iter().next()))
                 .collect();
@@ -1257,19 +1552,63 @@ fn prepare(
             } else {
                 base
             };
-            i.root = Some(root.clone());
+            st.root = Some(root.clone());
             root
         }
     };
-    for e in i.entries.iter().filter(|e| e.kind == EntryKind::Dir) {
+    std::fs::create_dir_all(&root)?;
+    for e in manifest.iter().filter(|e| e.kind == EntryKind::Dir) {
         if let Some(dir) = target_path(&root, &e.path) {
             if let Err(err) = std::fs::create_dir_all(&dir) {
                 tracing::debug!(dir = %dir.display(), "can't create the folder: {err}");
             }
         }
     }
-    i.accepted = true;
-    Ok((root, i.settled(), i.finished_bytes()))
+    st.accepted = true;
+    let settled = settled(st);
+    let mut keep: Option<(u32, PartialFile)> = None;
+    for (index, p) in std::mem::take(&mut st.partial) {
+        let size = manifest.get(index as usize).map_or(0, |e| e.size);
+        let have = p.segments.len() as u64;
+        let usable = keep.is_none()
+            && !settled.contains(&index)
+            && have > 0
+            && have < size.div_ceil(seg_len)
+            && std::fs::metadata(&p.temp).is_ok_and(|m| m.len() >= have * seg_len);
+        if usable {
+            keep = Some((index, p));
+        } else {
+            let _ = std::fs::remove_file(&p.temp);
+        }
+    }
+    let mut resume = HashMap::new();
+    let mut resume_point = None;
+    if let Some((index, p)) = keep {
+        resume_point = Some(ResumePoint {
+            unit: 0,
+            file_index: index,
+            segment: p.segments.len() as u64,
+        });
+        resume.insert(
+            index,
+            Resumable {
+                temp: p.temp.clone(),
+                segments: p.segments.clone(),
+            },
+        );
+        st.partial.insert(index, p);
+    }
+    let mut skip: Vec<u32> = settled.into_iter().collect();
+    skip.sort_unstable();
+    Ok(Prepared {
+        root,
+        skip,
+        resume_point,
+        resume,
+        received: received_bytes(st, job, seg_len),
+        needed: remaining_bytes(st, job, seg_len),
+        started: !st.done.is_empty() || !st.partial.is_empty(),
+    })
 }
 
 /// Creates `path`, or `path (n)` if it exists.
@@ -1465,6 +1804,148 @@ mod tests {
         assert_eq!(finished(&mut ea, id).await, JobState::Cancelled);
         a.stop().await;
         b.stop().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_large_file_continues_after_the_connection_drops() {
+        let (a, mut ea, b, mut eb, root) = pair().await;
+        let content: Vec<u8> = (0..3_000_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        fs::write(root.join("big.bin"), &content).unwrap();
+        let id = send(&a, b.device_id, &[root.join("big.bin")]);
+
+        // Wait until a part is verified on B, then cut the connection.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let partial = b
+                .store
+                .receiver_state(&id)
+                .unwrap()
+                .is_some_and(|st| st.partial.values().any(|p| p.segments.len() >= 20));
+            if partial {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no checkpoint in time");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        a.close_sessions();
+        next(&mut ea, |e| {
+            matches!(e, NodeEvent::JobStateChanged { id: j, state: JobState::Waiting } if *j == id)
+        })
+        .await;
+        let kept = b.store.receiver_state(&id).unwrap().unwrap().partial[&0]
+            .segments
+            .len();
+        assert!(kept >= 20);
+
+        a.connect_address(&format!("127.0.0.1:{}", port(&b)))
+            .await
+            .unwrap();
+        assert_eq!(finished(&mut ea, id).await, JobState::Completed);
+        assert_eq!(finished(&mut eb, id).await, JobState::Completed);
+        assert_eq!(fs::read(root.join("inbox/big.bin")).unwrap(), content);
+        let st = b.store.receiver_state(&id).unwrap().unwrap();
+        assert!(st.partial.is_empty());
+        a.stop().await;
+        b.stop().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_space_rejects_and_low_space_pauses_until_there_is_room() {
+        use std::sync::atomic::AtomicU32;
+        let (a, mut ea, b, _eb, root) = pair().await;
+        const GIB: u64 = 1 << 30;
+        // Not even the margin is free: rejected before anything moves.
+        *b.free_space.lock().unwrap() = Box::new(|_| Ok((GIB / 2, 100 * GIB)));
+        fs::write(root.join("x.bin"), b"x").unwrap();
+        let rejected = send(&a, b.device_id, &[root.join("x.bin")]);
+        assert_eq!(finished(&mut ea, rejected).await, JobState::Rejected);
+
+        // Enough at first; after the first unit the disk "fills up" until `room` is set.
+        let calls = Arc::new(AtomicU32::new(0));
+        let room = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (c, r) = (Arc::clone(&calls), Arc::clone(&room));
+        *b.free_space.lock().unwrap() = Box::new(move |_| {
+            let first = c.fetch_add(1, Ordering::SeqCst) == 0;
+            let ok = first || r.load(Ordering::SeqCst);
+            Ok((if ok { 50 * GIB } else { GIB }, 100 * GIB))
+        });
+        let src = root.join("three");
+        fs::create_dir_all(&src).unwrap();
+        for i in 0..3 {
+            fs::write(src.join(format!("{i}.bin")), vec![i as u8; 50_000]).unwrap();
+        }
+        let id = send(&a, b.device_id, &[src]);
+        next(&mut ea, |e| {
+            matches!(e, NodeEvent::JobStateChanged { id: j, state: JobState::LowSpace } if *j == id)
+        })
+        .await;
+        room.store(true, Ordering::SeqCst);
+        assert_eq!(finished(&mut ea, id).await, JobState::Completed);
+        for i in 0..3 {
+            assert_eq!(
+                fs::read(root.join(format!("inbox/three/{i}.bin"))).unwrap(),
+                vec![i as u8; 50_000]
+            );
+        }
+        a.stop().await;
+        b.stop().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovery_resets_running_jobs_and_drops_parts_of_ended_ones() {
+        let (b, _eb) = node("pw", "Desk PC");
+        let root = manifest::tests::tempdir();
+        let mk = |state, direction| {
+            let id = JobId::random();
+            b.store
+                .insert_job(Job {
+                    id,
+                    peer: DeviceId([9; 16]),
+                    direction,
+                    name: "j".into(),
+                    destination: Destination::Inbox,
+                    deferred: false,
+                    entries: vec![],
+                    storage: SourceStorage::Reference,
+                    total_bytes: 0,
+                    bytes_done: 0,
+                    position: 0,
+                    created_unix: 0,
+                    expires_unix: None,
+                    state,
+                })
+                .unwrap();
+            id
+        };
+        let running = mk(JobState::InProgress, Direction::Incoming);
+        let asking = mk(JobState::AwaitingAccept, Direction::Incoming);
+        let cancelled = mk(JobState::Cancelled, Direction::Incoming);
+        let temp = root.join(".a.ldpart");
+        fs::write(&temp, b"part").unwrap();
+        let mut st = ReceiverState::default();
+        st.partial.insert(
+            0,
+            PartialFile {
+                temp: temp.clone(),
+                segments: vec![[0; 32]],
+            },
+        );
+        b.store.put_receiver_state(&running, &st).unwrap();
+        b.store.put_receiver_state(&cancelled, &st).unwrap();
+
+        b.recover();
+        let state = |id| b.store.job(&id).unwrap().unwrap().state;
+        assert_eq!(state(running), JobState::Waiting);
+        assert_eq!(state(asking), JobState::AwaitingAccept);
+        assert!(b.store.receiver_state(&cancelled).unwrap().is_none());
+        assert!(!temp.exists(), "the part of the cancelled job is deleted");
+        // The running job keeps its state (and would keep its own part).
+        assert!(b.store.receiver_state(&running).unwrap().is_some());
         fs::remove_dir_all(root).unwrap();
     }
 }

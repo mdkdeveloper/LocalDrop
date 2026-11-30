@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use localdrop_core::{DeviceId, DeviceIdentity, GroupKey, JobId};
+use localdrop_core::{DeviceId, DeviceIdentity, GroupKey};
 use localdrop_discovery::Subnet;
 use localdrop_discovery::net::{NetworkId, list_interfaces, network_id};
 use localdrop_discovery::{
@@ -24,7 +24,11 @@ use tokio::task::JoinHandle;
 use crate::NodeEvent;
 use crate::api::{NetworkTrust, NetworkView};
 use crate::settings::{NetworkSelection, OnNewNetwork, Settings, StateDir};
-use crate::transfers::{Inbound, LinkCmd, ReceiveConfig};
+use crate::transfers::{LinkCmd, ReceiveConfig};
+
+/// Free and total bytes of the volume holding a folder.
+pub(crate) type FreeSpaceFn =
+    Box<dyn Fn(&std::path::Path) -> std::io::Result<(u64, u64)> + Send + Sync>;
 
 /// How often interfaces are polled for changes; a change must also be stable for one
 /// more poll before discovery restarts (debounce for roaming and DHCP renewals).
@@ -174,8 +178,14 @@ pub(crate) struct Shared {
     pub endpoint: Mutex<Option<Endpoint>>,
     /// The task serving each connected device's queues (by session id).
     pub links: Mutex<HashMap<DeviceId, (usize, UnboundedSender<LinkCmd>)>>,
-    /// Receiver state of incoming jobs.
-    pub inbound: Mutex<HashMap<JobId, Inbound>>,
+    /// Serializes changes to receiver states (units and checkpoints race otherwise).
+    pub recv_lock: Mutex<()>,
+    /// Free and total bytes of the volume holding a folder.
+    pub free_space: Mutex<FreeSpaceFn>,
+    /// How often a job paused for low space checks again.
+    pub low_space_recheck: Duration,
+    /// Crash recovery ran (once per node).
+    pub recovered: AtomicBool,
     /// Receive folders and accept policy.
     pub recv_cfg: Mutex<ReceiveConfig>,
     /// Engine sizes (smaller in tests).
@@ -222,7 +232,12 @@ impl Shared {
             active_subnets: Arc::new(std::sync::RwLock::new(Vec::new())),
             endpoint: Mutex::new(None),
             links: Mutex::new(HashMap::new()),
-            inbound: Mutex::new(HashMap::new()),
+            recv_lock: Mutex::new(()),
+            free_space: Mutex::new(Box::new(|dir: &std::path::Path| {
+                Ok((fs4::available_space(dir)?, fs4::total_space(dir)?))
+            })),
+            low_space_recheck: crate::transfers::LOW_SPACE_RECHECK,
+            recovered: AtomicBool::new(false),
             recv_cfg: Mutex::new(ReceiveConfig {
                 inbox_dir: crate::config::default_inbox(),
                 deferred_inbox_dir: None,
@@ -233,6 +248,17 @@ impl Shared {
             run: tokio::sync::Mutex::new(Runtime::default()),
             asked: Mutex::new(HashSet::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_free_space(
+        mut self,
+        f: impl Fn(&std::path::Path) -> std::io::Result<(u64, u64)> + Send + Sync + 'static,
+        recheck: Duration,
+    ) -> Self {
+        self.free_space = Mutex::new(Box::new(f));
+        self.low_space_recheck = recheck;
+        self
     }
 
     #[cfg(test)]

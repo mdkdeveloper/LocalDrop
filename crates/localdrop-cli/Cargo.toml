@@ -14,7 +14,6 @@ path = "src/main.rs"
 [dependencies]
 localdrop-core.workspace = true
 localdrop-node.workspace = true
-localdrop-store.workspace = true
 localdrop-discovery.workspace = true
 clap = { workspace = true, features = ["env"] }
 tokio = { workspace = true, features = ["signal"] }

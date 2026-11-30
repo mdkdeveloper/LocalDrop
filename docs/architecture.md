@@ -83,7 +83,8 @@ folder sync, delivery through a third device when the sender is offline.
   detection and modes, temp-file finalizing and job journal
   ([receiving.md](receiving.md)), backups and app trash.
 - **store** — persistence behind traits (`KnownDevices`, `Outbox` → jobs, settings);
-  `MemoryStore` now, `redb` planned.
+  `RedbStore` (one `redb` file: devices, jobs with their manifests kept apart, receiver
+  state per incoming job) and `MemoryStore` for tests.
 - **node** — the only crate front-ends talk to.
 
 ## Main flows

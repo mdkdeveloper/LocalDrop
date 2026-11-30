@@ -409,6 +409,8 @@ pub(crate) mod tests {
                 Arc::new(localdrop_store::MemoryStore::new()),
             )
             .with_lister(move || vec![lo.clone()])
+            // Plenty of space unless a test says otherwise; low space is rechecked fast.
+            .with_free_space(|_| Ok((1 << 50, 1 << 50)), Duration::from_millis(200))
             // Small sizes, so tests see several units and segments.
             .with_limits(localdrop_engine::Limits {
                 large_threshold: 64 * 1024,

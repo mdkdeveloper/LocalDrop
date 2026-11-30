@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,8 +39,21 @@ pub struct TargetFile {
     pub executable: bool,
 }
 
+/// A partly written file the receiver can continue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resumable {
+    /// The `.ldpart` file, at least `segments.len()` segments long.
+    pub temp: PathBuf,
+    /// Hashes of the verified segments at its start.
+    pub segments: Vec<[u8; 32]>,
+}
+
+/// Called on the writer thread each time a file's verified prefix grows: manifest
+/// index, temp file, hashes of all verified segments. The data is flushed to disk
+/// before the call, so the caller can persist "verified up to segment n".
+pub type Checkpoint = Box<dyn Fn(u32, &Path, &[[u8; 32]]) + Send + Sync>;
+
 /// What the receiver accepted for a job.
-#[derive(Debug)]
 pub struct ReceivePlan {
     /// The job.
     pub job_id: JobId,
@@ -48,6 +61,20 @@ pub struct ReceivePlan {
     pub files: HashMap<u32, TargetFile>,
     /// File bytes received so far (progress); grows while units arrive.
     pub written: AtomicU64,
+    /// Partly written files a unit may continue (`UnitHeader::first_segment > 0`).
+    pub resume: HashMap<u32, Resumable>,
+    /// Durable checkpoints of files with more than one segment.
+    pub checkpoint: Option<Checkpoint>,
+}
+
+impl std::fmt::Debug for ReceivePlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReceivePlan")
+            .field("job_id", &self.job_id)
+            .field("files", &self.files.len())
+            .field("resume", &self.resume)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The result of one unit, reported in `UnitDone`.
@@ -61,6 +88,9 @@ pub struct UnitOutcome {
     pub failed: Vec<FailedFile>,
     /// Files the sender abandoned mid-way (`SegmentTrailer::skip`).
     pub skipped: Vec<(u32, SkipReason)>,
+    /// Failed files (hash mismatch) whose verified start is kept: send them again from
+    /// this segment (`SegmentFailed`).
+    pub kept: Vec<(u32, u64)>,
 }
 
 /// Reads the first frame of a unit data stream.
@@ -78,8 +108,9 @@ enum Cmd {
 
 /// Receives the rest of a unit stream whose `header` was read already.
 ///
-/// On an error (stream broken, protocol violation) all temporary files of the unit are
-/// deleted; files finalized by earlier units are not touched.
+/// On an error (stream broken, protocol violation) the temporary files of the unit are
+/// deleted, except those with a checkpoint (they continue later); files finalized by
+/// earlier units are not touched.
 pub async fn receive_unit<R>(
     r: &mut R,
     header: UnitHeader,
@@ -92,13 +123,12 @@ where
     if header.job_id != plan.job_id {
         return Err(Error::Protocol("unit of another job".into()));
     }
-    if header.first_segment != 0 {
-        return Err(Error::NotImplemented("resuming inside a file (M3b)"));
-    }
     let (tx, rx) = mpsc::channel(limits.chunks_in_flight.max(1));
     let writer_plan = Arc::clone(&plan);
-    let writer = tokio::task::spawn_blocking(move || Writer::new(writer_plan, header.unit).run(rx));
-    let parsed = parse(r, &plan, &limits, &tx).await;
+    let seg_len = limits.segment_len.max(1);
+    let writer =
+        tokio::task::spawn_blocking(move || Writer::new(writer_plan, header.unit, seg_len).run(rx));
+    let parsed = parse(r, &header, &plan, &limits, &tx).await;
     if parsed.is_ok() {
         let _ = tx.send(Cmd::Finish).await;
     }
@@ -112,6 +142,7 @@ where
 
 async fn parse<R: AsyncRead + Unpin>(
     r: &mut R,
+    header: &UnitHeader,
     plan: &ReceivePlan,
     limits: &Limits,
     tx: &mpsc::Sender<Cmd>,
@@ -129,15 +160,33 @@ async fn parse<R: AsyncRead + Unpin>(
         if last_index.is_some_and(|l| entry.index <= l) {
             return Err(Error::Protocol("entries out of order".into()));
         }
+        let first = last_index.is_none();
         last_index = Some(entry.index);
-        if entry.offset != 0 || entry.len != target.size {
+        let expected_offset = if first {
+            header.first_segment.saturating_mul(seg_len)
+        } else {
+            0
+        };
+        if entry.offset != expected_offset
+            || entry.offset.checked_add(entry.len) != Some(target.size)
+            || (entry.offset > 0 && entry.len == 0)
+        {
             return Err(Error::Protocol(
                 "entry length does not match the manifest".into(),
             ));
         }
+        if entry.offset > 0
+            && plan
+                .resume
+                .get(&entry.index)
+                .map(|p| p.segments.len() as u64)
+                != Some(entry.offset / seg_len)
+        {
+            return Err(Error::Protocol("resumed at a segment we don't have".into()));
+        }
         send(Cmd::Begin(entry)).await?;
         let mut remaining = entry.len;
-        let mut segment = 0u64;
+        let mut segment = entry.offset / seg_len;
         loop {
             let seg_bytes = remaining.min(seg_len);
             let mut left = seg_bytes;
@@ -179,7 +228,14 @@ struct Current {
     temp: Option<PathBuf>,
     file: Option<File>,
     hasher: blake3::Hasher,
+    /// All verified segment hashes, including the resumed start.
     seg_hashes: Vec<[u8; 32]>,
+    /// Segments that were there before this unit (resume).
+    resumed: usize,
+    /// Segments covered by the last checkpoint.
+    checkpointed: usize,
+    /// Segments the file has in total.
+    total_segments: usize,
     fail: Option<FileFailReason>,
 }
 
@@ -191,10 +247,13 @@ struct Writer {
     syncer: Syncer,
     /// Folders known to exist.
     dirs_made: HashSet<PathBuf>,
+    seg_len: u64,
+    /// Files with a checkpoint in this unit: their temp files survive an abort.
+    checkpointed: HashSet<u32>,
 }
 
 impl Writer {
-    fn new(plan: Arc<ReceivePlan>, unit: u32) -> Self {
+    fn new(plan: Arc<ReceivePlan>, unit: u32, seg_len: u64) -> Self {
         Self {
             plan,
             outcome: UnitOutcome {
@@ -204,6 +263,8 @@ impl Writer {
             current: None,
             syncer: Syncer::new(),
             dirs_made: HashSet::new(),
+            seg_len,
+            checkpointed: HashSet::new(),
         }
     }
 
@@ -234,8 +295,28 @@ impl Writer {
             file: None,
             hasher: blake3::Hasher::new(),
             seg_hashes: Vec::new(),
+            resumed: 0,
+            checkpointed: 0,
+            total_segments: target.size.div_ceil(self.seg_len).max(1) as usize,
             fail: None,
         };
+        if e.offset > 0 {
+            let r = &self.plan.resume[&e.index];
+            cur.seg_hashes = r.segments.clone();
+            cur.resumed = r.segments.len();
+            cur.checkpointed = r.segments.len();
+            cur.temp = Some(r.temp.clone());
+            match open_for_resume(&r.temp, e.offset) {
+                Ok(f) => cur.file = Some(f),
+                Err(err) => {
+                    tracing::warn!(path = %r.temp.display(), "can't continue the file: {err}");
+                    cur.fail = Some(FileFailReason::WriteError);
+                }
+            }
+            self.checkpointed.insert(e.index);
+            self.current = Some(cur);
+            return;
+        }
         match create_temp(
             &target.path,
             self.plan.job_id,
@@ -284,13 +365,32 @@ impl Writer {
             cur.fail.get_or_insert(FileFailReason::HashMismatch);
         }
         cur.seg_hashes.push(hash);
+        // Durable checkpoint after every verified segment of a multi-segment file,
+        // except the last one (the end of the unit covers it).
+        let more = cur.seg_hashes.len() < cur.total_segments;
+        if cur.fail.is_none() && more {
+            if let (Some(f), Some(temp), Some(cb)) = (&cur.file, &cur.temp, &self.plan.checkpoint) {
+                match f.sync_data() {
+                    Ok(()) => {
+                        cb(cur.index, temp, &cur.seg_hashes);
+                        cur.checkpointed = cur.seg_hashes.len();
+                        self.checkpointed.insert(cur.index);
+                    }
+                    Err(err) => {
+                        tracing::warn!("flush failed: {err}");
+                        cur.fail = Some(FileFailReason::WriteError);
+                    }
+                }
+            }
+        }
     }
 
     fn entry_end(&mut self, t: EntryTrailer) {
         let Some(mut cur) = self.current.take() else {
             return;
         };
-        if cur.fail.is_none() && content_hash(&cur.seg_hashes) != t.content_hash {
+        // A resumed file's trailer covers the segments sent in this unit.
+        if cur.fail.is_none() && content_hash(&cur.seg_hashes[cur.resumed..]) != t.content_hash {
             cur.fail = Some(FileFailReason::HashMismatch);
         }
         let target = &self.plan.files[&cur.index];
@@ -301,6 +401,15 @@ impl Writer {
         }
         match (cur.fail, cur.temp, cur.file) {
             (None, Some(temp), Some(file)) => self.syncer.push(cur.index, temp, file),
+            (Some(FileFailReason::HashMismatch), Some(_), file) if cur.checkpointed > 0 => {
+                // Keep the verified start; the sender continues from there.
+                drop(file);
+                self.outcome.kept.push((cur.index, cur.checkpointed as u64));
+                self.outcome.failed.push(FailedFile {
+                    index: cur.index,
+                    reason: FileFailReason::HashMismatch,
+                });
+            }
             (fail, temp, file) => {
                 drop_temp(file, temp.as_deref());
                 self.outcome.failed.push(FailedFile {
@@ -355,14 +464,32 @@ impl Writer {
         );
     }
 
+    /// The stream broke: files with a checkpoint keep their temp file (resume); the
+    /// others are deleted.
     fn abort(&mut self) {
         if let Some(cur) = self.current.take() {
-            drop_temp(cur.file, cur.temp.as_deref());
+            if cur.checkpointed > 0 {
+                drop(cur.file);
+            } else {
+                drop_temp(cur.file, cur.temp.as_deref());
+            }
         }
-        for (_, temp, _) in self.syncer.finish() {
-            let _ = fs::remove_file(temp);
+        for (index, temp, _) in self.syncer.finish() {
+            if !self.checkpointed.contains(&index) {
+                let _ = fs::remove_file(temp);
+            }
         }
     }
+}
+
+/// Opens a partly written temp file to continue at `offset`.
+fn open_for_resume(temp: &Path, offset: u64) -> std::io::Result<File> {
+    let mut f = OpenOptions::new().write(true).open(temp)?;
+    if f.metadata()?.len() < offset {
+        return Err(std::io::Error::other("shorter than its verified part"));
+    }
+    f.seek(std::io::SeekFrom::Start(offset))?;
+    Ok(f)
 }
 
 fn drop_temp(file: Option<File>, temp: Option<&Path>) {

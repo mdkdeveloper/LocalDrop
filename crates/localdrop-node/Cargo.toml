@@ -20,6 +20,7 @@ serde.workspace = true
 rand.workspace = true
 serde_json.workspace = true
 postcard.workspace = true
+fs4.workspace = true
 
 [features]
 # Scripted events for UI work without a network (see docs/node-api.md).

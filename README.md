@@ -19,8 +19,9 @@ Linux and macOS — with no cloud, no account, and no strangers.
 
 > **Status:** devices of a group find each other on trusted networks (mDNS + UDP
 > broadcast), connect over authenticated QUIC and send files and folders to each other's
-> inbox (M3a). Resume after a crash, the persistent queue and the queue screens come next
-> (M3b, M3c). See [docs/roadmap.md](docs/roadmap.md).
+> inbox. Queues and history are kept across restarts, and an interrupted transfer continues
+> at the last verified 64 MiB segment, even after a crash (M3a, M3b). The queue screens
+> come next (M3c). See [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 
@@ -76,6 +77,8 @@ localdrop peers                                                # or: list member
 localdrop ping "Desk PC"                                       # round trip over the QUIC connection
 localdrop run --inbox ~/Incoming                               # receive (default Downloads/LocalDrop)
 localdrop send "Desk PC" photos/ notes.txt                     # send files and folders, with progress
+localdrop queue "Desk PC" big.iso                              # deliver when both run next time
+localdrop jobs                                                 # queues and history
 localdrop connect 192.168.1.42:51234                           # when discovery can't find it
 localdrop networks                                             # what is trusted and used
 ```

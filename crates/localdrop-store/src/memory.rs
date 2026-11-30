@@ -5,13 +5,16 @@ use std::sync::Mutex;
 
 use localdrop_core::{DeviceId, Error, JobId, Result};
 
-use crate::{Direction, Job, JobState, Jobs, KnownDevice, KnownDevices};
+use crate::{
+    Direction, Job, JobState, Jobs, KnownDevice, KnownDevices, ReceiverState, ReceiverStates,
+};
 
 /// Non-persistent [`KnownDevices`] + [`Jobs`] implementation.
 #[derive(Debug, Default)]
 pub struct MemoryStore {
     devices: Mutex<BTreeMap<DeviceId, KnownDevice>>,
     jobs: Mutex<JobTable>,
+    receiving: Mutex<BTreeMap<JobId, ReceiverState>>,
 }
 
 #[derive(Debug, Default)]
@@ -153,6 +156,35 @@ impl Jobs for MemoryStore {
             .list
             .retain(|j| &j.id != id);
         Ok(())
+    }
+}
+
+impl ReceiverStates for MemoryStore {
+    fn receiver_state(&self, id: &JobId) -> Result<Option<ReceiverState>> {
+        Ok(self.receiving.lock().expect("poisoned").get(id).cloned())
+    }
+
+    fn put_receiver_state(&self, id: &JobId, state: &ReceiverState) -> Result<()> {
+        self.receiving
+            .lock()
+            .expect("poisoned")
+            .insert(*id, state.clone());
+        Ok(())
+    }
+
+    fn remove_receiver_state(&self, id: &JobId) -> Result<()> {
+        self.receiving.lock().expect("poisoned").remove(id);
+        Ok(())
+    }
+
+    fn receiver_states(&self) -> Result<Vec<(JobId, ReceiverState)>> {
+        Ok(self
+            .receiving
+            .lock()
+            .expect("poisoned")
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect())
     }
 }
 

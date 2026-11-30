@@ -51,6 +51,8 @@ pub struct Unit {
     pub kind: UnitKind,
     /// Manifest indices of the files, in manifest order.
     pub files: Vec<u32>,
+    /// First segment to send (non-zero only for a large file that continues).
+    pub first_segment: u64,
 }
 
 /// Splits the files of a manifest into units, numbered from `first_number`.
@@ -72,6 +74,7 @@ pub fn plan_units(
             number,
             kind,
             files,
+            first_segment: 0,
         });
         number += 1;
     };
@@ -97,6 +100,18 @@ pub fn plan_units(
         push(&mut units, UnitKind::Bundle, bundle);
     }
     units
+}
+
+/// A unit that continues one partly received file at `first_segment`
+/// (`JobAccept::resume`, `SegmentFailed`). It is always a large unit, whatever the
+/// file's size, because `first_segment` applies to the unit's only entry.
+pub fn resume_unit(index: u32, first_segment: u64, number: u32) -> Unit {
+    Unit {
+        number,
+        kind: UnitKind::Large,
+        files: vec![index],
+        first_segment,
+    }
 }
 
 #[cfg(test)]
