@@ -2807,11 +2807,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DestinationDto dco_decode_destination_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return DestinationDto(
       shareId: dco_decode_String(arr[0]),
-      path: dco_decode_String(arr[1]),
+      shareName: dco_decode_String(arr[1]),
+      path: dco_decode_String(arr[2]),
     );
   }
 
@@ -3607,8 +3608,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DestinationDto sse_decode_destination_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_shareId = sse_decode_String(deserializer);
+    var var_shareName = sse_decode_String(deserializer);
     var var_path = sse_decode_String(deserializer);
-    return DestinationDto(shareId: var_shareId, path: var_path);
+    return DestinationDto(
+      shareId: var_shareId,
+      shareName: var_shareName,
+      path: var_path,
+    );
   }
 
   @protected
@@ -4629,6 +4635,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.shareId, serializer);
+    sse_encode_String(self.shareName, serializer);
     sse_encode_String(self.path, serializer);
   }
 

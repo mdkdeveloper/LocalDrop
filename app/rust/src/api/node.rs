@@ -123,20 +123,24 @@ fn job_state(s: JobState) -> JobStateDto {
     }
 }
 
-/// `Destination`: `share_id` empty = the inbox.
+/// `Destination`: `share_id` empty = the inbox. `share_name` is the share's name as
+/// last known, empty when unknown.
 pub struct DestinationDto {
     pub share_id: String,
+    pub share_name: String,
     pub path: String,
 }
 
-fn destination(d: &Destination) -> DestinationDto {
+fn destination(d: &Destination, share_name: String) -> DestinationDto {
     match d {
         Destination::Inbox => DestinationDto {
             share_id: String::new(),
+            share_name: String::new(),
             path: String::new(),
         },
         Destination::Share { share_id, path } => DestinationDto {
             share_id: share_id.to_string(),
+            share_name,
             path: path.clone(),
         },
     }
@@ -168,7 +172,7 @@ impl From<ln::JobView> for JobDto {
                 Direction::Incoming => DirectionDto::Incoming,
             },
             name: j.name,
-            destination: destination(&j.destination),
+            destination: destination(&j.destination, j.share_name),
             deferred: j.deferred,
             files_total: j.files_total,
             bytes_total: j.bytes_total,
@@ -674,7 +678,7 @@ fn event(e: NodeEvent) -> EventDto {
             text: name,
             count: files,
             a: bytes,
-            destination: Some(destination(&d)),
+            destination: Some(destination(&d, String::new())),
             ..EventDto::new(K::IncomingRequest)
         },
         NodeEvent::ConflictAsked {

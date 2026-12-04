@@ -369,15 +369,21 @@ enum ConflictModeDto {
 
 enum DeleteModeDto { deny, trash, permanent }
 
-/// `Destination`: `share_id` empty = the inbox.
+/// `Destination`: `share_id` empty = the inbox. `share_name` is the share's name as
+/// last known, empty when unknown.
 class DestinationDto {
   final String shareId;
+  final String shareName;
   final String path;
 
-  const DestinationDto({required this.shareId, required this.path});
+  const DestinationDto({
+    required this.shareId,
+    required this.shareName,
+    required this.path,
+  });
 
   @override
-  int get hashCode => shareId.hashCode ^ path.hashCode;
+  int get hashCode => shareId.hashCode ^ shareName.hashCode ^ path.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -385,6 +391,7 @@ class DestinationDto {
       other is DestinationDto &&
           runtimeType == other.runtimeType &&
           shareId == other.shareId &&
+          shareName == other.shareName &&
           path == other.path;
 }
 

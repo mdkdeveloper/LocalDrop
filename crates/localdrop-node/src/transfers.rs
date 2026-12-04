@@ -42,7 +42,7 @@ use localdrop_transport::{RecvStream, Session, code};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 
-use crate::api::{JobAction, JobView};
+use crate::api::JobAction;
 use crate::network::Shared;
 use crate::{NodeEvent, drop_cache, now_unix};
 
@@ -306,7 +306,7 @@ impl Shared {
         let job = self.store.job(&id)?.ok_or(Error::NotFound)?;
         tracing::info!(%id, %target, files = job.entries.len(), "job queued");
         self.emit(NodeEvent::JobAdded {
-            job: JobView::from(&job),
+            job: self.job_view(&job),
         });
         self.link_cmd(&target, LinkCmd::Kick);
         Ok(id)
@@ -910,7 +910,7 @@ impl Link {
                 }
                 let Some(job) = self.job(&id) else { return };
                 self.shared.emit(NodeEvent::JobAdded {
-                    job: JobView::from(&job),
+                    job: self.shared.job_view(&job),
                 });
                 if requested {
                     self.accept(id).await;

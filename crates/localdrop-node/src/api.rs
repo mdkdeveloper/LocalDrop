@@ -60,6 +60,10 @@ pub struct JobView {
     pub name: String,
     /// Where the files go on the receiver.
     pub destination: Destination,
+    /// Name of the destination share as last known (this device's own share for an
+    /// incoming job, the peer's cached list for an outgoing one); empty for the inbox
+    /// or when unknown.
+    pub share_name: String,
     /// Queued while the peer was offline.
     pub deferred: bool,
     /// Number of files (folders not counted).
@@ -84,6 +88,7 @@ impl From<&Job> for JobView {
             direction: j.direction,
             name: j.name.clone(),
             destination: j.destination.clone(),
+            share_name: String::new(),
             deferred: j.deferred,
             files_total: j
                 .entries

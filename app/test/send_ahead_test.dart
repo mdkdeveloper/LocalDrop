@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:localdrop/node/fake_node.dart';
 import 'package:localdrop/node/models.dart';
 import 'package:localdrop/state/app_state.dart';
+import 'package:localdrop/ui/format.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'network_test.dart' show decline, desktop, phone;
@@ -11,7 +12,28 @@ import 'widget_test.dart' show join, pumpApp;
 const projects = 'd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1';
 
 void main() {
+  test('expiry is rounded up, so a new 3-day expiry says 3 days', () {
+    final now = DateTime(2026, 12, 5, 12);
+    int inFuture(Duration d) => now.add(d).millisecondsSinceEpoch ~/ 1000;
+    String f(Duration d) => formatExpiry(inFuture(d), now: now);
+    expect(f(const Duration(days: 3, seconds: -5)), 'expires in 3 days');
+    expect(f(const Duration(days: 1)), 'expires in 24 h');
+    expect(f(const Duration(minutes: 90)), 'expires in 2 h');
+    expect(f(const Duration(minutes: 30)), 'expires in 30 min');
+    expect(f(const Duration(seconds: 20)), 'expires soon');
+  });
+
   group('state', () {
+    test(
+      'a closed connection of an announced device shows it as found',
+      () async {
+        final s = await joined();
+        expect(s.devices[FakeIds.laptop]!.presence, Presence.online);
+        s.apply(const PeerFound(FakeIds.laptop));
+        expect(s.devices[FakeIds.laptop]!.presence, Presence.found);
+      },
+    );
+
     test('changed files: later keeps the job waiting for an answer', () async {
       final s = await joined();
       final node = s.node as FakeNode;
@@ -83,6 +105,13 @@ void main() {
         findsOneWidget,
       );
       expect(find.byKey(const Key('queue-target')), findsOneWidget);
+      // Shares from the last connection that took uploads; Music didn't.
+      await tester.tap(find.byKey(const Key('queue-target')));
+      await tester.pumpAndSettle();
+      expect(find.text('Projects'), findsWidgets);
+      expect(find.text('Music'), findsNothing);
+      await tester.tap(find.text('Inbox').last);
+      await tester.pumpAndSettle();
 
       await (s.node as FakeNode).simulateSourceChanged(FakeIds.project);
       await tester.pumpAndSettle();
