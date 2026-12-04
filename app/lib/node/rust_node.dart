@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show AnyhowException;
@@ -265,6 +266,280 @@ class RustNode implements NodeClient {
   @override
   Future<void> forgetDevice(String device) async =>
       _sync(() => _n.forgetDevice(device: device));
+
+  // -- shares (M4) --
+
+  Perms _perms(rs.PermsDto p) => Perms(
+    browse: p.browse,
+    download: p.download,
+    upload: p.upload,
+    delete: DeleteMode.values.byName(p.delete.name),
+  );
+
+  rs.OverridesDto _overrides(ShareOverrides o) => rs.OverridesDto(
+    browse: o.browse,
+    download: o.download,
+    upload: o.upload,
+    delete: o.delete == null
+        ? null
+        : rs.DeleteModeDto.values.byName(o.delete!.name),
+    conflictsSet: o.conflictsSet,
+    conflictsAuto: o.conflictsAuto == null
+        ? null
+        : rs.ConflictModeDto.values.byName(o.conflictsAuto!.name),
+    retentionSet: o.retentionSet,
+    keepDays: o.keepDays,
+    keepMb: BigInt.from(o.keepMb),
+  );
+
+  RemoteEntry _entry(
+    String name,
+    rs.EntryKindDto kind,
+    BigInt size,
+    int mtime, {
+    String shareId = '',
+    String path = '',
+  }) => RemoteEntry(
+    name: name,
+    kind: EntryKind.values.byName(kind.name),
+    size: size.toInt(),
+    mtimeMs: mtime,
+    shareId: shareId,
+    path: path,
+  );
+
+  @override
+  Future<List<OwnShare>> shares() async => _sync(() => _n.shares())
+      .map(
+        (s) => OwnShare(
+          id: s.id,
+          name: s.name,
+          root: s.root,
+          devices: s.devices,
+          overrides: ShareOverrides(
+            browse: s.overrides.browse,
+            download: s.overrides.download,
+            upload: s.overrides.upload,
+            delete: s.overrides.delete == null
+                ? null
+                : DeleteMode.values.byName(s.overrides.delete!.name),
+            conflictsSet: s.overrides.conflictsSet,
+            conflictsAuto: s.overrides.conflictsAuto == null
+                ? null
+                : ConflictMode.values.byName(s.overrides.conflictsAuto!.name),
+            retentionSet: s.overrides.retentionSet,
+            keepDays: s.overrides.keepDays,
+            keepMb: s.overrides.keepMb.toInt(),
+          ),
+          effective: _perms(s.effective),
+        ),
+      )
+      .toList();
+
+  @override
+  Future<String> addShare(
+    String name,
+    String root,
+    List<String> devices,
+    ShareOverrides overrides,
+  ) async => _sync(
+    () => _n.addShare(
+      name: name,
+      root: root,
+      devices: devices,
+      overrides: _overrides(overrides),
+    ),
+  );
+
+  @override
+  Future<void> updateShare(
+    String id,
+    String name,
+    List<String> devices,
+    ShareOverrides overrides,
+  ) async => _sync(
+    () => _n.updateShare(
+      id: id,
+      name: name,
+      devices: devices,
+      overrides: _overrides(overrides),
+    ),
+  );
+
+  @override
+  Future<void> removeShare(String id) async =>
+      _sync(() => _n.removeShare(id: id));
+
+  @override
+  Future<ShareDefaults> shareDefaults() async {
+    final d = _sync(() => _n.shareDefaults());
+    return ShareDefaults(
+      perms: _perms(d.perms),
+      conflictsAuto: d.conflictsAuto == null
+          ? null
+          : ConflictMode.values.byName(d.conflictsAuto!.name),
+      keepDays: d.keepDays,
+      keepMb: d.keepMb.toInt(),
+    );
+  }
+
+  @override
+  Future<void> setShareDefaults(ShareDefaults d) async => _sync(
+    () => _n.setShareDefaults(
+      d: rs.ShareDefaultsDto(
+        perms: rs.PermsDto(
+          browse: d.perms.browse,
+          download: d.perms.download,
+          upload: d.perms.upload,
+          delete: rs.DeleteModeDto.values.byName(d.perms.delete.name),
+        ),
+        conflictsAuto: d.conflictsAuto == null
+            ? null
+            : rs.ConflictModeDto.values.byName(d.conflictsAuto!.name),
+        keepDays: d.keepDays,
+        keepMb: BigInt.from(d.keepMb),
+      ),
+    ),
+  );
+
+  @override
+  Future<List<RemoteShare>> remoteShares(String device) => _guard(
+    () async =>
+        (await _n.remoteShares(device: device))
+            .map((s) => RemoteShare(s.id, s.name, _perms(s.perms)))
+            .toList(),
+  );
+
+  @override
+  Future<EntryPage> listDir(
+    String device,
+    String share,
+    String path, {
+    List<int>? cursor,
+  }) => _guard(() async {
+    final p = await _n.listDir(
+      device: device,
+      share: share,
+      path: path,
+      cursor: cursor == null ? null : Uint8List.fromList(cursor),
+    );
+    return EntryPage([
+      for (final e in p.entries)
+        _entry(
+          e.name,
+          e.kind,
+          e.size,
+          e.mtimeUnixMs.toInt(),
+          shareId: share,
+          path: path.isEmpty ? e.name : '$path/${e.name}',
+        ),
+    ], p.next);
+  });
+
+  @override
+  Future<EntryPage> search(String device, String query, {List<int>? cursor}) =>
+      _guard(() async {
+        final p = await _n.search(
+          device: device,
+          query: query,
+          cursor: cursor == null ? null : Uint8List.fromList(cursor),
+        );
+        return EntryPage([
+          for (final h in p.hits)
+            _entry(
+              h.path.split('/').last,
+              h.kind,
+              h.size,
+              h.mtimeUnixMs.toInt(),
+              shareId: h.shareId,
+              path: h.path,
+            ),
+        ], p.next);
+      });
+
+  @override
+  Future<String> download(
+    String device,
+    String share,
+    List<String> paths,
+    String to,
+  ) => _guard(
+    () => _n.download(device: device, share: share, paths: paths, to: to),
+  );
+
+  @override
+  Future<Map<String, String?>> deleteRemote(
+    String device,
+    String share,
+    List<String> paths,
+  ) => _guard(() async {
+    final r = await _n.deleteRemote(device: device, share: share, paths: paths);
+    return {for (final x in r) x.path: x.error};
+  });
+
+  @override
+  Future<void> makeDir(String device, String share, String path) =>
+      _guard(() => _n.makeDir(device: device, share: share, path: path));
+
+  @override
+  Future<String> sendToShare(
+    String device,
+    String share,
+    String path,
+    List<String> paths,
+  ) => _guard(
+    () =>
+        _n.sendToShare(device: device, share: share, path: path, paths: paths),
+  );
+
+  // -- backups (M4c) --
+
+  @override
+  Future<List<BackupSet>> backups({String? share}) async =>
+      _sync(() => _n.backups(share: share))
+          .map(
+            (b) => BackupSet(
+              shareId: b.shareId,
+              shareName: b.shareName,
+              name: b.name,
+              trash: b.trash,
+              createdUnix: b.createdUnix.toInt(),
+              from: b.from,
+              files: b.files,
+              bytes: b.bytes.toInt(),
+            ),
+          )
+          .toList();
+
+  @override
+  Future<List<(String, int)>> backupFiles(BackupSet set) async => _sync(
+    () => _n.backupFiles(share: set.shareId, trash: set.trash, set_: set.name),
+  ).map((f) => (f.path, f.size.toInt())).toList();
+
+  @override
+  Future<(int, List<String>)> restoreBackup(
+    BackupSet set, {
+    List<String> only = const [],
+    required bool keepSet,
+  }) => _guard(() async {
+    final r = await _n.restoreBackup(
+      share: set.shareId,
+      trash: set.trash,
+      set_: set.name,
+      only: only,
+      keepSet: keepSet,
+    );
+    return (r.files, r.errors);
+  });
+
+  @override
+  Future<void> deleteBackup(BackupSet set) async => _sync(
+    () => _n.deleteBackup(share: set.shareId, trash: set.trash, set_: set.name),
+  );
+
+  @override
+  Future<int> clearBackups({String? share}) async =>
+      _sync(() => _n.clearBackups(share: share, trash: false));
 
   @override
   Future<void> dispose() async {

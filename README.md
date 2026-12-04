@@ -22,7 +22,8 @@ Linux and macOS — with no cloud, no account, and no strangers.
 > inbox. Queues and history are kept across restarts, and an interrupted transfer continues
 > at the last verified 64 MiB segment, even after a crash. The desktop app sends files
 > and folders, shows the queues with transfer details, and retries failed files (M3).
-> Shares and conflicts come next (M4). See [docs/roadmap.md](docs/roadmap.md).
+> Folders can be shared with the group, browsed, downloaded from and uploaded into, with
+> conflict handling and backups of replaced files (M4). Send-ahead comes next (M5). See [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 
@@ -85,6 +86,8 @@ localdrop ls "Desk PC" Photos/2024                             # browse another 
 localdrop get "Desk PC" Photos/2024 --to ~/Pictures            # download from it
 localdrop find "Desk PC" italy                                 # search names in its shares
 localdrop put "Desk PC" Photos/2024 trip/ --on-conflict backup # upload into a share
+localdrop backups                                              # old versions kept by "backup"
+localdrop backups restore Photos/<set>                         # put them back
 localdrop connect 192.168.1.42:51234                           # when discovery can't find it
 localdrop networks                                             # what is trusted and used
 ```

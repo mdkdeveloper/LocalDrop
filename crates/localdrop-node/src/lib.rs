@@ -27,8 +27,9 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use api::{
-    AcceptAnswer, ConflictMode, Destination, DeviceView, FileState, FileView, GroupInfo, JobAction,
-    JobView, NetworkTrust, NetworkView, Presence, SendRequest, SourceChangedChoice,
+    AcceptAnswer, BackupSetView, ConflictMode, Destination, DeviceView, FileState, FileView,
+    GroupInfo, JobAction, JobView, NetworkTrust, NetworkView, Presence, SendRequest,
+    SourceChangedChoice,
 };
 pub use config::{NodeConfig, OutboxStorage};
 pub use events::NodeEvent;
@@ -36,9 +37,11 @@ use localdrop_core::{
     AcceptPolicy, DeviceId, DeviceIdentity, Error, GroupConfig, GroupKey, JobId, Result, ShareId,
 };
 pub use localdrop_discovery::NetworkKey;
-pub use localdrop_fs::{Audience, ConflictPolicy, PermissionOverrides, Permissions, Share};
+pub use localdrop_fs::{
+    Audience, ConflictPolicy, PermissionOverrides, Permissions, Restored, Retention, SetKind, Share,
+};
 use localdrop_protocol::{Cursor, DirEntry, Request, Response, SearchHit, ShareInfo};
-pub use localdrop_protocol::{DeleteMode, FileFailReason, SkipReason};
+pub use localdrop_protocol::{DeleteMode, EntryKind, FileFailReason, SkipReason};
 pub use localdrop_store::{Direction, JobState};
 use localdrop_store::{Job, SourceStorage, Store};
 pub use settings::{NetworkSelection, OnNewNetwork, Settings, StateDir};
@@ -734,6 +737,119 @@ impl Node {
         Err(Error::NotImplemented("source changed"))
     }
 
+    // -- Backups and app trash (M4c) ----------------------------------------------------
+
+    fn share_root(&self, id: &ShareId) -> Result<(PathBuf, String)> {
+        self.settings()
+            .shares
+            .shares
+            .iter()
+            .find(|s| &s.id == id)
+            .map(|s| (s.root.clone(), s.name.clone()))
+            .ok_or(Error::NotFound)
+    }
+
+    /// Backup sets and app-trash entries of one share, or of all; newest first. Local
+    /// only: peers can't see them.
+    pub fn backups(&self, share: Option<ShareId>) -> Vec<BackupSetView> {
+        let cfg = self.settings().shares;
+        let mut out: Vec<BackupSetView> = cfg
+            .shares
+            .iter()
+            .filter(|s| share.is_none_or(|id| id == s.id))
+            .flat_map(|s| {
+                [SetKind::Backup, SetKind::Trash]
+                    .into_iter()
+                    .flat_map(|k| localdrop_fs::backups::list_sets(&s.root, k))
+                    .map(|b| BackupSetView {
+                        share_id: s.id,
+                        share_name: s.name.clone(),
+                        name: b.name,
+                        kind: b.kind,
+                        created_unix: b.meta.created_unix,
+                        from: b.meta.from,
+                        files: b.files,
+                        bytes: b.bytes,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        out.sort_by_key(|b| std::cmp::Reverse(b.created_unix));
+        out
+    }
+
+    /// The files of a set (paths in the share) with their sizes.
+    pub fn backup_files(
+        &self,
+        share: ShareId,
+        kind: SetKind,
+        set: String,
+    ) -> Result<Vec<(String, u64)>> {
+        let (root, _) = self.share_root(&share)?;
+        localdrop_fs::backups::set_files(&root, kind, &set).map_err(fs_error)
+    }
+
+    /// Puts files of a set back (all, or `only` these): the current versions go to the
+    /// trash, deleted files come back. With `keep_set` the set stays.
+    pub fn restore_backup(
+        &self,
+        share: ShareId,
+        kind: SetKind,
+        set: String,
+        only: Option<Vec<String>>,
+        keep_set: bool,
+    ) -> Result<Restored> {
+        let (root, name) = self.share_root(&share)?;
+        let r = localdrop_fs::backups::restore(&root, kind, &set, only.as_deref(), keep_set)
+            .map_err(fs_error)?;
+        tracing::info!(share = %name, %set, files = r.files, errors = r.errors.len(), "restored");
+        Ok(r)
+    }
+
+    /// Deletes one set for good.
+    pub fn delete_backup(&self, share: ShareId, kind: SetKind, set: String) -> Result<()> {
+        let (root, _) = self.share_root(&share)?;
+        localdrop_fs::backups::delete_set(&root, kind, &set).map_err(fs_error)
+    }
+
+    /// *Clear all backups* (or empty the app trash) of one share or of all, for good.
+    /// Returns how many sets went. Current files are not touched.
+    pub fn clear_backups(&self, share: Option<ShareId>, kind: SetKind) -> Result<u32> {
+        let mut n = 0;
+        for b in self.backups(share).into_iter().filter(|b| b.kind == kind) {
+            self.delete_backup(b.share_id, kind, b.name)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// Backup retention: the app default (`share = None`), or one share's override
+    /// (`retention = None` = like the default). Applied right away.
+    pub fn set_backup_retention(
+        &self,
+        share: Option<ShareId>,
+        retention: Option<Retention>,
+    ) -> Result<()> {
+        self.update_settings(|s| match share {
+            None => {
+                s.shares.backups = retention.unwrap_or_default();
+                Ok(())
+            }
+            Some(id) => s
+                .shares
+                .shares
+                .iter_mut()
+                .find(|x| x.id == id)
+                .map(|x| x.backups = retention)
+                .ok_or(Error::NotFound),
+        })??;
+        let cfg = self.settings().shares;
+        for s in &cfg.shares {
+            localdrop_fs::backups::apply_retention(&s.root, cfg.retention_of(s));
+        }
+        Ok(())
+    }
+
     // -- Remote shares (M4) -------------------------------------------------------------
 
     // -- Own shares (M4) ----------------------------------------------------------------
@@ -777,6 +893,7 @@ impl Node {
                 audience,
                 permissions,
                 conflicts: None,
+                backups: None,
             });
         })?;
         Ok(id)
@@ -916,6 +1033,14 @@ impl Node {
     fn emit(&self, event: NodeEvent) {
         // A closed channel only means nobody listens (e.g. the CLI); not an error.
         let _ = self.events_tx.send(event);
+    }
+}
+
+fn fs_error(e: localdrop_fs::FsError) -> Error {
+    match e {
+        localdrop_fs::FsError::NotFound => Error::NotFound,
+        localdrop_fs::FsError::Denied(_) => Error::InvalidState,
+        localdrop_fs::FsError::Io(e) => Error::Io(e),
     }
 }
 

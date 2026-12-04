@@ -9,7 +9,7 @@ use localdrop_core::{DeviceId, KdfParams};
 use localdrop_discovery::net::list_interfaces;
 use localdrop_node::{
     Audience, ConflictMode, DeleteMode, Destination, Direction, JobState, NetworkTrust, Node,
-    NodeEvent, PermissionOverrides, Presence, SendRequest, StateDir,
+    NodeEvent, PermissionOverrides, Presence, Retention, SendRequest, SetKind, StateDir,
 };
 use localdrop_protocol::EntryKind;
 
@@ -134,6 +134,11 @@ enum Command {
     },
     /// Show the job queues and history.
     Jobs,
+    /// Old versions kept by "replace, keep a backup", and the app trash.
+    Backups {
+        #[command(subcommand)]
+        cmd: Option<BackupsCmd>,
+    },
     /// Manage the folders this device shares with the group.
     Share {
         #[command(subcommand)]
@@ -193,6 +198,52 @@ enum Command {
         device: String,
         /// Part of a name, case-insensitive.
         query: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum BackupsCmd {
+    /// List backup sets (default), optionally of one shared folder.
+    List {
+        /// Shared folder (name or id prefix).
+        share: Option<String>,
+    },
+    /// Show the files of a set.
+    Files {
+        /// Set, as `list` prints it (`<folder>/<set>`).
+        set: String,
+    },
+    /// Put files of a set back; the current versions go to the trash.
+    Restore {
+        /// Set, as `list` prints it (`<folder>/<set>`).
+        set: String,
+        /// Only these paths (default: all).
+        paths: Vec<String>,
+        /// Remove the set after restoring (kept by default).
+        #[arg(long)]
+        drop_set: bool,
+    },
+    /// Delete a set for good.
+    Delete {
+        /// Set, as `list` prints it (`<folder>/<set>`).
+        set: String,
+    },
+    /// Delete all backup sets (of one folder, or all) for good.
+    Clear {
+        /// Shared folder (name or id prefix).
+        share: Option<String>,
+    },
+    /// Keep backups for at most N days and/or N MB per folder (0 = no limit).
+    Keep {
+        /// Days.
+        #[arg(long, default_value_t = 0)]
+        days: u32,
+        /// Megabytes per folder.
+        #[arg(long, default_value_t = 0)]
+        mb: u64,
+        /// Only for this folder (default: the app default).
+        #[arg(long)]
+        share: Option<String>,
     },
 }
 
@@ -630,6 +681,9 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
         }
 
         Command::Share { cmd } => share_cmd(&dir, cmd),
+        Command::Backups { cmd } => {
+            backups_cmd(&dir, cmd.unwrap_or(BackupsCmd::List { share: None }))
+        }
 
         Command::Ls { device, path } => {
             let (node, mut events) = open(&dir)?;
@@ -908,6 +962,132 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
                     state_text(j.state)
                 );
             }
+            Ok(())
+        }
+    }
+}
+
+/// A shared folder of this device by name or id prefix.
+fn own_share(node: &Node, q: &str) -> localdrop_core::Result<localdrop_node::Share> {
+    let ql = q.to_lowercase();
+    node.shares()
+        .into_iter()
+        .map(|(s, _)| s)
+        .find(|s| {
+            s.name.to_lowercase() == ql || (ql.len() >= 4 && s.id.to_string().starts_with(&ql))
+        })
+        .ok_or_else(|| {
+            eprintln!("no shared folder “{q}”");
+            localdrop_core::Error::NotFound
+        })
+}
+
+/// `<folder>/<set>` → the share, the kind and the set name.
+fn find_set(
+    node: &Node,
+    spec: &str,
+) -> localdrop_core::Result<(localdrop_core::ShareId, SetKind, String)> {
+    let (share, set) = spec.split_once('/').ok_or_else(|| {
+        eprintln!("write the set as <folder>/<set>, like `localdrop backups` prints it");
+        localdrop_core::Error::NotFound
+    })?;
+    let share = own_share(node, share)?;
+    node.backups(Some(share.id))
+        .into_iter()
+        .find(|b| b.name == set)
+        .map(|b| (b.share_id, b.kind, b.name))
+        .ok_or_else(|| {
+            eprintln!("no set “{set}” in {}", share.name);
+            localdrop_core::Error::NotFound
+        })
+}
+
+fn backups_cmd(dir: &StateDir, cmd: BackupsCmd) -> localdrop_core::Result<()> {
+    let (node, _) = open(dir)?;
+    match cmd {
+        BackupsCmd::List { share } => {
+            let id = share
+                .map(|q| own_share(&node, &q))
+                .transpose()?
+                .map(|s| s.id);
+            let sets = node.backups(id);
+            if sets.is_empty() {
+                println!("no backups");
+            }
+            for b in sets {
+                let kind = match b.kind {
+                    SetKind::Backup => "backup",
+                    SetKind::Trash => "trash ",
+                };
+                println!(
+                    "{kind}  {}/{}  {} file(s), {}{}",
+                    b.share_name,
+                    b.name,
+                    b.files,
+                    size(b.bytes),
+                    b.from
+                        .map(|f| format!(" · replaced by {f}"))
+                        .unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        BackupsCmd::Files { set } => {
+            let (share, kind, name) = find_set(&node, &set)?;
+            for (path, bytes) in node.backup_files(share, kind, name)? {
+                println!("{:>10}  {path}", size(bytes));
+            }
+            Ok(())
+        }
+        BackupsCmd::Restore {
+            set,
+            paths,
+            drop_set,
+        } => {
+            let (share, kind, name) = find_set(&node, &set)?;
+            let only = (!paths.is_empty()).then_some(paths);
+            let r = node.restore_backup(share, kind, name, only, !drop_set)?;
+            println!(
+                "restored {} file(s); the current versions went to the trash",
+                r.files
+            );
+            for (path, e) in &r.errors {
+                println!("  {path}: {e}");
+            }
+            if r.errors.is_empty() {
+                Ok(())
+            } else {
+                Err(localdrop_core::Error::InvalidState)
+            }
+        }
+        BackupsCmd::Delete { set } => {
+            let (share, kind, name) = find_set(&node, &set)?;
+            node.delete_backup(share, kind, name.clone())?;
+            println!("deleted {name}");
+            Ok(())
+        }
+        BackupsCmd::Clear { share } => {
+            let id = share
+                .map(|q| own_share(&node, &q))
+                .transpose()?
+                .map(|s| s.id);
+            let n = node.clear_backups(id, SetKind::Backup)?;
+            println!("deleted {n} backup set(s); current files are untouched");
+            Ok(())
+        }
+        BackupsCmd::Keep { days, mb, share } => {
+            let r = Retention {
+                max_days: (days > 0).then_some(days),
+                max_bytes: (mb > 0).then_some(mb * 1_000_000),
+            };
+            match share {
+                Some(q) => {
+                    let s = own_share(&node, &q)?;
+                    node.set_backup_retention(Some(s.id), Some(r))?;
+                }
+                None => node.set_backup_retention(None, Some(r))?,
+            }
+            println!("ok");
             Ok(())
         }
     }

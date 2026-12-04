@@ -197,6 +197,28 @@ a rename, no copy):
   and/or at most N GB per share; default *keep until cleared manually*.
 - Backups are local only; peers cannot browse or delete them.
 
+*Implemented (M4c):* the old version is not moved but given a second name in the set (a
+hard link; see [receiving.md](receiving.md#interaction-with-conflict-modes)). Each set
+holds a `.set.json` with the time, the job and the name of the device that replaced
+the files. Restoring copies the files back with *Keep this backup set*, otherwise moves
+them back and removes the emptied set. Retention is a `Retention{max_days, max_bytes}`
+app default, overridable per share; it runs after every upload that made backups, at
+start and when the setting changes, removing the oldest sets first.
+
+### App trash
+
+Where the system has no trash (Android, iOS) or moving there fails (e.g. a drive without
+a recycle bin), "delete to the Trash" moves the files into the share's app trash
+instead, keeping their path:
+
+```text
+.localdrop/trash/<yyyy-mm-dd_hh-mm-ss>_<id>/<relative/path/of/file>
+```
+
+The backup browser lists those entries too (*Deleted*), with the same restore and
+delete. Replaced versions on their way to the trash wait in `.localdrop/trash-pending/`;
+leftovers of a crash are sent on at the next start.
+
 ## App settings summary
 
 ```text

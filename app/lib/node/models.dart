@@ -416,3 +416,149 @@ class NodeError extends NodeEvent {
   const NodeError(this.message);
   final String message;
 }
+
+// -- shares, remote browsing, backups (M4) ------------------------------------------------
+
+/// `DeleteMode` in localdrop-protocol.
+enum DeleteMode { deny, trash, permanent }
+
+/// Permissions with every field set: effective, or the app defaults.
+class Perms {
+  const Perms({
+    this.browse = true,
+    this.download = true,
+    this.upload = false,
+    this.delete = DeleteMode.deny,
+  });
+  final bool browse;
+  final bool download;
+  final bool upload;
+  final DeleteMode delete;
+}
+
+/// A share's own settings; `null` = like the app default.
+class ShareOverrides {
+  const ShareOverrides({
+    this.browse,
+    this.download,
+    this.upload,
+    this.delete,
+    this.conflictsSet = false,
+    this.conflictsAuto,
+    this.retentionSet = false,
+    this.keepDays = 0,
+    this.keepMb = 0,
+  });
+  final bool? browse;
+  final bool? download;
+  final bool? upload;
+  final DeleteMode? delete;
+
+  /// `false` = the app's conflict policy; otherwise [conflictsAuto] (`null` = Ask).
+  final bool conflictsSet;
+  final ConflictMode? conflictsAuto;
+
+  /// `false` = the app's backup retention; otherwise these (0 = no limit).
+  final bool retentionSet;
+  final int keepDays;
+  final int keepMb;
+}
+
+/// One of this device's shared folders.
+class OwnShare {
+  const OwnShare({
+    required this.id,
+    required this.name,
+    required this.root,
+    this.devices = const [],
+    this.overrides = const ShareOverrides(),
+    this.effective = const Perms(),
+  });
+  final String id;
+  final String name;
+  final String root;
+
+  /// Empty = all group members.
+  final List<String> devices;
+  final ShareOverrides overrides;
+  final Perms effective;
+}
+
+/// App-wide defaults the shares inherit (`d-defaults`).
+class ShareDefaults {
+  const ShareDefaults({
+    this.perms = const Perms(),
+    this.conflictsAuto,
+    this.keepDays = 0,
+    this.keepMb = 0,
+  });
+  final Perms perms;
+
+  /// `null` = Ask.
+  final ConflictMode? conflictsAuto;
+  final int keepDays;
+  final int keepMb;
+}
+
+/// A share of another device and what this device may do there.
+class RemoteShare {
+  const RemoteShare(this.id, this.name, this.perms);
+  final String id;
+  final String name;
+  final Perms perms;
+}
+
+enum EntryKind { file, dir, symlink }
+
+/// A file or folder in another device's share (or a search hit).
+class RemoteEntry {
+  const RemoteEntry({
+    required this.name,
+    required this.kind,
+    this.size = 0,
+    this.mtimeMs = 0,
+    this.shareId = '',
+    this.path = '',
+  });
+
+  /// Name (one component). For a search hit, the last component of [path].
+  final String name;
+  final EntryKind kind;
+  final int size;
+  final int mtimeMs;
+
+  /// Search hits: the share and the path inside it.
+  final String shareId;
+  final String path;
+}
+
+/// One page of a listing or of search results; [next] continues it.
+class EntryPage {
+  const EntryPage(this.entries, this.next);
+  final List<RemoteEntry> entries;
+  final List<int>? next;
+}
+
+/// A backup set or app-trash entry (`d-backups`).
+class BackupSet {
+  const BackupSet({
+    required this.shareId,
+    required this.shareName,
+    required this.name,
+    this.trash = false,
+    required this.createdUnix,
+    this.from,
+    required this.files,
+    required this.bytes,
+  });
+  final String shareId;
+  final String shareName;
+  final String name;
+
+  /// App trash (deleted files) rather than replaced versions.
+  final bool trash;
+  final int createdUnix;
+  final String? from;
+  final int files;
+  final int bytes;
+}

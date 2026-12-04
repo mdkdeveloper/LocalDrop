@@ -3,7 +3,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
 import '../theme/theme.dart';
+import 'backups_screen.dart';
 import 'dialogs.dart';
+import 'folders_screen.dart';
 import 'group_screens.dart';
 import 'known_devices.dart';
 import 'networks.dart';
@@ -134,6 +136,18 @@ class _PhoneList extends StatelessWidget {
         const SizedBox(height: 12),
         const ReceiveFolderSection(),
         const SizedBox(height: 12),
+        GroupCard(
+          children: [
+            tile(
+              'settings-backups',
+              Icons.history,
+              'Backups',
+              'Old versions of replaced files',
+              () => openBackups(context),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
         Text(
           'Notifications and more settings come with later milestones.',
           style: t.bodySmall,
@@ -202,6 +216,26 @@ class _GeneralTab extends StatelessWidget {
               : [...group, ...device],
           const SectionLabel('Receiving'),
           const ReceiveFolderSection(),
+          const SectionLabel('Shared folders'),
+          GroupCard(
+            children: [
+              ListTile(
+                key: const Key('settings-backups'),
+                leading: const Icon(Icons.history),
+                title: const Text('Backups'),
+                subtitle: const Text('Old versions of replaced files'),
+                onTap: () => openBackups(context),
+              ),
+              ListTile(
+                leading: const Icon(Icons.tune),
+                title: const Text('Folder defaults'),
+                subtitle: const Text(
+                  'Permissions, conflicts and backups new folders use',
+                ),
+                onTap: () => openShareDefaults(context),
+              ),
+            ],
+          ),
         ],
       );
     },

@@ -1155,6 +1155,7 @@ dependencies = [
  "localdrop-core",
  "localdrop-protocol",
  "serde",
+ "serde_json",
  "tracing",
  "trash",
 ]

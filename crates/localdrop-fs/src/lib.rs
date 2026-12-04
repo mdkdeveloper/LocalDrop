@@ -12,10 +12,12 @@
 //! Everything here is checked on the device that owns the files; a peer's view of its
 //! permissions is a hint for its UI only.
 
+pub mod backups;
 pub mod ops;
 pub mod path;
 pub mod share;
 
+pub use backups::{BackupSet, Restored, Retention, SetKind, SetMeta, delete_in_share};
 pub use ops::{delete, list_dir, make_dir, search, stat};
 pub use path::{FsError, resolve};
 pub use share::{Audience, ConflictPolicy, PermissionOverrides, Permissions, Share, ShareConfig};

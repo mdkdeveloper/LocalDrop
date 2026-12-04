@@ -58,13 +58,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AcceptPolicyDto dco_decode_accept_policy_dto(dynamic raw);
 
   @protected
+  BackupFileDto dco_decode_backup_file_dto(dynamic raw);
+
+  @protected
+  BackupSetDto dco_decode_backup_set_dto(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
   AcceptPolicyDto dco_decode_box_autoadd_accept_policy_dto(dynamic raw);
 
   @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw);
+
+  @protected
   ConflictModeDto dco_decode_box_autoadd_conflict_mode_dto(dynamic raw);
+
+  @protected
+  DeleteModeDto dco_decode_box_autoadd_delete_mode_dto(dynamic raw);
 
   @protected
   DestinationDto dco_decode_box_autoadd_destination_dto(dynamic raw);
@@ -79,10 +91,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   NetworkSettingsDto dco_decode_box_autoadd_network_settings_dto(dynamic raw);
 
   @protected
+  OverridesDto dco_decode_box_autoadd_overrides_dto(dynamic raw);
+
+  @protected
+  ShareDefaultsDto dco_decode_box_autoadd_share_defaults_dto(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_16(dynamic raw);
 
   @protected
   ConflictModeDto dco_decode_conflict_mode_dto(dynamic raw);
+
+  @protected
+  DeleteModeDto dco_decode_delete_mode_dto(dynamic raw);
 
   @protected
   DestinationDto dco_decode_destination_dto(dynamic raw);
@@ -91,7 +112,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeviceDto dco_decode_device_dto(dynamic raw);
 
   @protected
+  DirEntryDto dco_decode_dir_entry_dto(dynamic raw);
+
+  @protected
+  DirPageDto dco_decode_dir_page_dto(dynamic raw);
+
+  @protected
   DirectionDto dco_decode_direction_dto(dynamic raw);
+
+  @protected
+  EntryKindDto dco_decode_entry_kind_dto(dynamic raw);
 
   @protected
   EventDto dco_decode_event_dto(dynamic raw);
@@ -115,6 +145,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_i_32(dynamic raw);
 
   @protected
+  PlatformInt64 dco_decode_i_64(dynamic raw);
+
+  @protected
   JobActionDto dco_decode_job_action_dto(dynamic raw);
 
   @protected
@@ -127,10 +160,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<BackupFileDto> dco_decode_list_backup_file_dto(dynamic raw);
+
+  @protected
+  List<BackupSetDto> dco_decode_list_backup_set_dto(dynamic raw);
+
+  @protected
   List<ConflictModeDto> dco_decode_list_conflict_mode_dto(dynamic raw);
 
   @protected
   List<DeviceDto> dco_decode_list_device_dto(dynamic raw);
+
+  @protected
+  List<DirEntryDto> dco_decode_list_dir_entry_dto(dynamic raw);
 
   @protected
   List<FileDto> dco_decode_list_file_dto(dynamic raw);
@@ -142,7 +184,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<NetworkDto> dco_decode_list_network_dto(dynamic raw);
 
   @protected
+  List<PathResultDto> dco_decode_list_path_result_dto(dynamic raw);
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  List<RemoteShareDto> dco_decode_list_remote_share_dto(dynamic raw);
+
+  @protected
+  List<SearchHitDto> dco_decode_list_search_hit_dto(dynamic raw);
+
+  @protected
+  List<ShareDto> dco_decode_list_share_dto(dynamic raw);
 
   @protected
   NetworkDto dco_decode_network_dto(dynamic raw);
@@ -163,7 +217,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AcceptPolicyDto? dco_decode_opt_box_autoadd_accept_policy_dto(dynamic raw);
 
   @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
   ConflictModeDto? dco_decode_opt_box_autoadd_conflict_mode_dto(dynamic raw);
+
+  @protected
+  DeleteModeDto? dco_decode_opt_box_autoadd_delete_mode_dto(dynamic raw);
 
   @protected
   DestinationDto? dco_decode_opt_box_autoadd_destination_dto(dynamic raw);
@@ -178,7 +238,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? dco_decode_opt_box_autoadd_u_16(dynamic raw);
 
   @protected
+  Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  OverridesDto dco_decode_overrides_dto(dynamic raw);
+
+  @protected
+  PathResultDto dco_decode_path_result_dto(dynamic raw);
+
+  @protected
+  PermsDto dco_decode_perms_dto(dynamic raw);
+
+  @protected
   PresenceDto dco_decode_presence_dto(dynamic raw);
+
+  @protected
+  RemoteShareDto dco_decode_remote_share_dto(dynamic raw);
+
+  @protected
+  RestoredDto dco_decode_restored_dto(dynamic raw);
+
+  @protected
+  SearchHitDto dco_decode_search_hit_dto(dynamic raw);
+
+  @protected
+  SearchPageDto dco_decode_search_page_dto(dynamic raw);
+
+  @protected
+  ShareDefaultsDto dco_decode_share_defaults_dto(dynamic raw);
+
+  @protected
+  ShareDto dco_decode_share_dto(dynamic raw);
 
   @protected
   int dco_decode_u_16(dynamic raw);
@@ -231,6 +321,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AcceptPolicyDto sse_decode_accept_policy_dto(SseDeserializer deserializer);
 
   @protected
+  BackupFileDto sse_decode_backup_file_dto(SseDeserializer deserializer);
+
+  @protected
+  BackupSetDto sse_decode_backup_set_dto(SseDeserializer deserializer);
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
@@ -239,7 +335,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
   ConflictModeDto sse_decode_box_autoadd_conflict_mode_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DeleteModeDto sse_decode_box_autoadd_delete_mode_dto(
     SseDeserializer deserializer,
   );
 
@@ -262,10 +366,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  OverridesDto sse_decode_box_autoadd_overrides_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ShareDefaultsDto sse_decode_box_autoadd_share_defaults_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_16(SseDeserializer deserializer);
 
   @protected
   ConflictModeDto sse_decode_conflict_mode_dto(SseDeserializer deserializer);
+
+  @protected
+  DeleteModeDto sse_decode_delete_mode_dto(SseDeserializer deserializer);
 
   @protected
   DestinationDto sse_decode_destination_dto(SseDeserializer deserializer);
@@ -274,7 +391,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeviceDto sse_decode_device_dto(SseDeserializer deserializer);
 
   @protected
+  DirEntryDto sse_decode_dir_entry_dto(SseDeserializer deserializer);
+
+  @protected
+  DirPageDto sse_decode_dir_page_dto(SseDeserializer deserializer);
+
+  @protected
   DirectionDto sse_decode_direction_dto(SseDeserializer deserializer);
+
+  @protected
+  EntryKindDto sse_decode_entry_kind_dto(SseDeserializer deserializer);
 
   @protected
   EventDto sse_decode_event_dto(SseDeserializer deserializer);
@@ -298,6 +424,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
+  PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
+
+  @protected
   JobActionDto sse_decode_job_action_dto(SseDeserializer deserializer);
 
   @protected
@@ -310,12 +439,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
+  List<BackupFileDto> sse_decode_list_backup_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BackupSetDto> sse_decode_list_backup_set_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ConflictModeDto> sse_decode_list_conflict_mode_dto(
     SseDeserializer deserializer,
   );
 
   @protected
   List<DeviceDto> sse_decode_list_device_dto(SseDeserializer deserializer);
+
+  @protected
+  List<DirEntryDto> sse_decode_list_dir_entry_dto(SseDeserializer deserializer);
 
   @protected
   List<FileDto> sse_decode_list_file_dto(SseDeserializer deserializer);
@@ -327,7 +469,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<NetworkDto> sse_decode_list_network_dto(SseDeserializer deserializer);
 
   @protected
+  List<PathResultDto> sse_decode_list_path_result_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  List<RemoteShareDto> sse_decode_list_remote_share_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<SearchHitDto> sse_decode_list_search_hit_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ShareDto> sse_decode_list_share_dto(SseDeserializer deserializer);
 
   @protected
   NetworkDto sse_decode_network_dto(SseDeserializer deserializer);
@@ -352,7 +512,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
   ConflictModeDto? sse_decode_opt_box_autoadd_conflict_mode_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DeleteModeDto? sse_decode_opt_box_autoadd_delete_mode_dto(
     SseDeserializer deserializer,
   );
 
@@ -373,7 +541,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? sse_decode_opt_box_autoadd_u_16(SseDeserializer deserializer);
 
   @protected
+  Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  OverridesDto sse_decode_overrides_dto(SseDeserializer deserializer);
+
+  @protected
+  PathResultDto sse_decode_path_result_dto(SseDeserializer deserializer);
+
+  @protected
+  PermsDto sse_decode_perms_dto(SseDeserializer deserializer);
+
+  @protected
   PresenceDto sse_decode_presence_dto(SseDeserializer deserializer);
+
+  @protected
+  RemoteShareDto sse_decode_remote_share_dto(SseDeserializer deserializer);
+
+  @protected
+  RestoredDto sse_decode_restored_dto(SseDeserializer deserializer);
+
+  @protected
+  SearchHitDto sse_decode_search_hit_dto(SseDeserializer deserializer);
+
+  @protected
+  SearchPageDto sse_decode_search_page_dto(SseDeserializer deserializer);
+
+  @protected
+  ShareDefaultsDto sse_decode_share_defaults_dto(SseDeserializer deserializer);
+
+  @protected
+  ShareDto sse_decode_share_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_16(SseDeserializer deserializer);
@@ -436,6 +634,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_backup_file_dto(BackupFileDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_backup_set_dto(BackupSetDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
@@ -445,8 +649,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_conflict_mode_dto(
     ConflictModeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_delete_mode_dto(
+    DeleteModeDto self,
     SseSerializer serializer,
   );
 
@@ -472,6 +685,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_overrides_dto(
+    OverridesDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_share_defaults_dto(
+    ShareDefaultsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_16(int self, SseSerializer serializer);
 
   @protected
@@ -479,6 +704,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     ConflictModeDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_delete_mode_dto(DeleteModeDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_destination_dto(
@@ -490,7 +718,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_device_dto(DeviceDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_dir_entry_dto(DirEntryDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_dir_page_dto(DirPageDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_direction_dto(DirectionDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_entry_kind_dto(EntryKindDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_event_dto(EventDto self, SseSerializer serializer);
@@ -514,6 +751,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
+
+  @protected
   void sse_encode_job_action_dto(JobActionDto self, SseSerializer serializer);
 
   @protected
@@ -526,6 +766,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_backup_file_dto(
+    List<BackupFileDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_backup_set_dto(
+    List<BackupSetDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_conflict_mode_dto(
     List<ConflictModeDto> self,
     SseSerializer serializer,
@@ -534,6 +786,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_device_dto(
     List<DeviceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_dir_entry_dto(
+    List<DirEntryDto> self,
     SseSerializer serializer,
   );
 
@@ -550,10 +808,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_path_result_dto(
+    List<PathResultDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_list_remote_share_dto(
+    List<RemoteShareDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_search_hit_dto(
+    List<SearchHitDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_share_dto(List<ShareDto> self, SseSerializer serializer);
 
   @protected
   void sse_encode_network_dto(NetworkDto self, SseSerializer serializer);
@@ -586,8 +865,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_conflict_mode_dto(
     ConflictModeDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_delete_mode_dto(
+    DeleteModeDto? self,
     SseSerializer serializer,
   );
 
@@ -613,7 +901,46 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_u_16(int? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_list_prim_u_8_strict(
+    Uint8List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_overrides_dto(OverridesDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_path_result_dto(PathResultDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_perms_dto(PermsDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_presence_dto(PresenceDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_remote_share_dto(
+    RemoteShareDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_restored_dto(RestoredDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_hit_dto(SearchHitDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_page_dto(SearchPageDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_share_defaults_dto(
+    ShareDefaultsDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_share_dto(ShareDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_16(int self, SseSerializer serializer);

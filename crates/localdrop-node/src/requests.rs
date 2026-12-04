@@ -179,7 +179,11 @@ impl Shared {
                         let mode = cfg
                             .for_path(&peer, &abs)
                             .map_or(DeleteMode::Deny, |p| p.delete);
-                        localdrop_fs::delete(&abs, mode)
+                        let root = cfg
+                            .visible(&peer, &share_id)
+                            .map(|s| s.root.clone())
+                            .ok_or(FsError::NotFound)?;
+                        localdrop_fs::delete_in_share(&root, &abs, mode)
                     })()
                     .err()
                     // The peer learns that it was refused, not why.
@@ -370,6 +374,7 @@ mod tests {
             audience,
             permissions: p,
             conflicts: None,
+            backups: None,
         });
         id
     }

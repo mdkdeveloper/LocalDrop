@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `conflict_mode`, `destination`, `device_id`, `event`, `job_id`, `job_state`, `new`, `on_rt`, `parse_network_key`
+// These functions are ignored because they are not marked as `pub`: `conflict_mode_in`, `conflict_mode`, `delete_mode_in`, `delete_mode`, `destination`, `device_id`, `event`, `job_id`, `job_state`, `kind`, `new`, `on_rt`, `parse_network_key`, `perms`, `retention_in`, `set_kind`, `share_id`, `share_parts`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`, `from`
 
 /// The per-user state folder (`$LOCALDROP_HOME` or the platform default).
@@ -34,6 +34,14 @@ Future<GroupInfoDto> joinGroup({
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<LdNode>>
 abstract class LdNode implements RustOpaqueInterface {
+  /// Adds a folder to the whitelist; returns its id.
+  String addShare({
+    required String name,
+    required String root,
+    required List<String> devices,
+    required OverridesDto overrides,
+  });
+
   /// Answers a conflict dialog (either side; the first answer wins); `None` cancels.
   void answerConflict({required String id, ConflictModeDto? mode});
 
@@ -44,15 +52,40 @@ abstract class LdNode implements RustOpaqueInterface {
     required bool always,
   });
 
+  List<BackupFileDto> backupFiles({
+    required String share,
+    required bool trash,
+    required String set_,
+  });
+
+  /// Backup sets and app-trash entries; `share` None = all folders.
+  List<BackupSetDto> backups({String? share});
+
   Future<GroupInfoDto> changePassword({
     required String current,
     required String new_,
   });
 
+  /// Deletes all backup sets (`trash` = empties the app trash instead) of one folder
+  /// or all, for good. Returns how many sets went.
+  int clearBackups({String? share, required bool trash});
+
   /// *Connect by address*; returns the device id that answered.
   Future<String> connectAddress({
     required String address,
     required bool remember,
+  });
+
+  void deleteBackup({
+    required String share,
+    required bool trash,
+    required String set_,
+  });
+
+  Future<List<PathResultDto>> deleteRemote({
+    required String device,
+    required String share,
+    required List<String> paths,
   });
 
   String deviceId();
@@ -62,6 +95,14 @@ abstract class LdNode implements RustOpaqueInterface {
   List<DeviceDto> devices();
 
   bool discoveryOn();
+
+  /// Downloads from a device's share into `to`; returns the job id.
+  Future<String> download({
+    required String device,
+    required String share,
+    required List<String> paths,
+    required String to,
+  });
 
   /// All node events, in order. Can be called once.
   Stream<EventDto> events();
@@ -91,8 +132,21 @@ abstract class LdNode implements RustOpaqueInterface {
     required bool forgetDevices,
   });
 
+  Future<DirPageDto> listDir({
+    required String device,
+    required String share,
+    required String path,
+    Uint8List? cursor,
+  });
+
   /// The port in use now, if running.
   int? listenPort();
+
+  Future<void> makeDir({
+    required String device,
+    required String share,
+    required String path,
+  });
 
   NetworkSettingsDto networkSettings();
 
@@ -105,12 +159,40 @@ abstract class LdNode implements RustOpaqueInterface {
   /// Round trip in milliseconds.
   Future<double> ping({required String device});
 
+  Future<List<RemoteShareDto>> remoteShares({required String device});
+
+  void removeShare({required String id});
+
   void renameNetwork({required String key, required String label});
+
+  /// Restores a set (or `only` these paths; empty = all); the current versions go to
+  /// the trash.
+  Future<RestoredDto> restoreBackup({
+    required String share,
+    required bool trash,
+    required String set_,
+    required List<String> only,
+    required bool keepSet,
+  });
+
+  Future<SearchPageDto> search({
+    required String device,
+    required String query,
+    Uint8List? cursor,
+  });
 
   /// Sends files and folders to a device's inbox: live if it is online, otherwise
   /// queued until it is. Returns the job id. Scanning a big folder takes a moment, so
   /// it runs off the UI thread.
   Future<String> send({required String device, required List<String> paths});
+
+  /// Uploads files and folders into a device's share (`path` inside it).
+  Future<String> sendToShare({
+    required String device,
+    required String share,
+    required String path,
+    required List<String> paths,
+  });
 
   /// `None` = like the app default.
   void setDeviceAccept({required String device, AcceptPolicyDto? policy});
@@ -130,17 +212,98 @@ abstract class LdNode implements RustOpaqueInterface {
     required NetworkTrustDto trust,
   });
 
+  void setShareDefaults({required ShareDefaultsDto d});
+
   Future<void> setVisible({required bool visible});
+
+  ShareDefaultsDto shareDefaults();
+
+  List<ShareDto> shares();
 
   Future<void> start();
 
   Future<void> stop();
+
+  /// Changes a share's name, audience and settings (not its folder).
+  void updateShare({
+    required String id,
+    required String name,
+    required List<String> devices,
+    required OverridesDto overrides,
+  });
 
   /// *Visible to your group*.
   bool visible();
 }
 
 enum AcceptPolicyDto { autoAccept, ask }
+
+class BackupFileDto {
+  final String path;
+  final BigInt size;
+
+  const BackupFileDto({required this.path, required this.size});
+
+  @override
+  int get hashCode => path.hashCode ^ size.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BackupFileDto &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          size == other.size;
+}
+
+class BackupSetDto {
+  final String shareId;
+  final String shareName;
+  final String name;
+
+  /// App trash rather than a backup set.
+  final bool trash;
+  final BigInt createdUnix;
+  final String? from;
+  final int files;
+  final BigInt bytes;
+
+  const BackupSetDto({
+    required this.shareId,
+    required this.shareName,
+    required this.name,
+    required this.trash,
+    required this.createdUnix,
+    this.from,
+    required this.files,
+    required this.bytes,
+  });
+
+  @override
+  int get hashCode =>
+      shareId.hashCode ^
+      shareName.hashCode ^
+      name.hashCode ^
+      trash.hashCode ^
+      createdUnix.hashCode ^
+      from.hashCode ^
+      files.hashCode ^
+      bytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BackupSetDto &&
+          runtimeType == other.runtimeType &&
+          shareId == other.shareId &&
+          shareName == other.shareName &&
+          name == other.name &&
+          trash == other.trash &&
+          createdUnix == other.createdUnix &&
+          from == other.from &&
+          files == other.files &&
+          bytes == other.bytes;
+}
 
 enum ConflictModeDto {
   keepExisting,
@@ -149,6 +312,8 @@ enum ConflictModeDto {
   replaceConflicting,
   mirror,
 }
+
+enum DeleteModeDto { deny, trash, permanent }
 
 /// `Destination`: `share_id` empty = the inbox.
 class DestinationDto {
@@ -208,7 +373,57 @@ class DeviceDto {
           queuedJobs == other.queuedJobs;
 }
 
+class DirEntryDto {
+  final String name;
+  final EntryKindDto kind;
+  final BigInt size;
+  final PlatformInt64 mtimeUnixMs;
+
+  const DirEntryDto({
+    required this.name,
+    required this.kind,
+    required this.size,
+    required this.mtimeUnixMs,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^ kind.hashCode ^ size.hashCode ^ mtimeUnixMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DirEntryDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          kind == other.kind &&
+          size == other.size &&
+          mtimeUnixMs == other.mtimeUnixMs;
+}
+
+class DirPageDto {
+  final List<DirEntryDto> entries;
+
+  /// Pass back for the next page; `None` on the last.
+  final Uint8List? next;
+
+  const DirPageDto({required this.entries, this.next});
+
+  @override
+  int get hashCode => entries.hashCode ^ next.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DirPageDto &&
+          runtimeType == other.runtimeType &&
+          entries == other.entries &&
+          next == other.next;
+}
+
 enum DirectionDto { outgoing, incoming }
+
+enum EntryKindDto { file, dir, symlink }
 
 /// One `NodeEvent`, flattened: which fields are set depends on [`EventKind`].
 class EventDto {
@@ -551,4 +766,287 @@ class NetworkSettingsDto {
 
 enum NetworkTrustDto { trusted, notTrusted, neverAsk }
 
+/// A share's own settings: `None` = like the app default.
+class OverridesDto {
+  final bool? browse;
+  final bool? download;
+  final bool? upload;
+  final DeleteModeDto? delete;
+
+  /// `conflicts_set` false = the app's policy; otherwise `conflicts_auto` (None = Ask).
+  final bool conflictsSet;
+  final ConflictModeDto? conflictsAuto;
+
+  /// Backup retention; `retention_set` false = the app's.
+  final bool retentionSet;
+  final int keepDays;
+  final BigInt keepMb;
+
+  const OverridesDto({
+    this.browse,
+    this.download,
+    this.upload,
+    this.delete,
+    required this.conflictsSet,
+    this.conflictsAuto,
+    required this.retentionSet,
+    required this.keepDays,
+    required this.keepMb,
+  });
+
+  @override
+  int get hashCode =>
+      browse.hashCode ^
+      download.hashCode ^
+      upload.hashCode ^
+      delete.hashCode ^
+      conflictsSet.hashCode ^
+      conflictsAuto.hashCode ^
+      retentionSet.hashCode ^
+      keepDays.hashCode ^
+      keepMb.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OverridesDto &&
+          runtimeType == other.runtimeType &&
+          browse == other.browse &&
+          download == other.download &&
+          upload == other.upload &&
+          delete == other.delete &&
+          conflictsSet == other.conflictsSet &&
+          conflictsAuto == other.conflictsAuto &&
+          retentionSet == other.retentionSet &&
+          keepDays == other.keepDays &&
+          keepMb == other.keepMb;
+}
+
+class PathResultDto {
+  final String path;
+
+  /// `None` = deleted.
+  final String? error;
+
+  const PathResultDto({required this.path, this.error});
+
+  @override
+  int get hashCode => path.hashCode ^ error.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PathResultDto &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          error == other.error;
+}
+
+/// Permissions with every field set (effective, or the app defaults).
+class PermsDto {
+  final bool browse;
+  final bool download;
+  final bool upload;
+  final DeleteModeDto delete;
+
+  const PermsDto({
+    required this.browse,
+    required this.download,
+    required this.upload,
+    required this.delete,
+  });
+
+  @override
+  int get hashCode =>
+      browse.hashCode ^ download.hashCode ^ upload.hashCode ^ delete.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PermsDto &&
+          runtimeType == other.runtimeType &&
+          browse == other.browse &&
+          download == other.download &&
+          upload == other.upload &&
+          delete == other.delete;
+}
+
 enum PresenceDto { online, found, offline }
+
+/// A share of another device, with this device's permissions there.
+class RemoteShareDto {
+  final String id;
+  final String name;
+  final PermsDto perms;
+
+  const RemoteShareDto({
+    required this.id,
+    required this.name,
+    required this.perms,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ name.hashCode ^ perms.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RemoteShareDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          perms == other.perms;
+}
+
+class RestoredDto {
+  final int files;
+
+  /// `path: why` for files that could not be put back.
+  final List<String> errors;
+
+  const RestoredDto({required this.files, required this.errors});
+
+  @override
+  int get hashCode => files.hashCode ^ errors.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RestoredDto &&
+          runtimeType == other.runtimeType &&
+          files == other.files &&
+          errors == other.errors;
+}
+
+class SearchHitDto {
+  final String shareId;
+  final String path;
+  final EntryKindDto kind;
+  final BigInt size;
+  final PlatformInt64 mtimeUnixMs;
+
+  const SearchHitDto({
+    required this.shareId,
+    required this.path,
+    required this.kind,
+    required this.size,
+    required this.mtimeUnixMs,
+  });
+
+  @override
+  int get hashCode =>
+      shareId.hashCode ^
+      path.hashCode ^
+      kind.hashCode ^
+      size.hashCode ^
+      mtimeUnixMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SearchHitDto &&
+          runtimeType == other.runtimeType &&
+          shareId == other.shareId &&
+          path == other.path &&
+          kind == other.kind &&
+          size == other.size &&
+          mtimeUnixMs == other.mtimeUnixMs;
+}
+
+class SearchPageDto {
+  final List<SearchHitDto> hits;
+  final Uint8List? next;
+
+  const SearchPageDto({required this.hits, this.next});
+
+  @override
+  int get hashCode => hits.hashCode ^ next.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SearchPageDto &&
+          runtimeType == other.runtimeType &&
+          hits == other.hits &&
+          next == other.next;
+}
+
+/// App-wide defaults for shares (`d-defaults`).
+class ShareDefaultsDto {
+  final PermsDto perms;
+
+  /// None = Ask.
+  final ConflictModeDto? conflictsAuto;
+
+  /// 0 = no limit.
+  final int keepDays;
+  final BigInt keepMb;
+
+  const ShareDefaultsDto({
+    required this.perms,
+    this.conflictsAuto,
+    required this.keepDays,
+    required this.keepMb,
+  });
+
+  @override
+  int get hashCode =>
+      perms.hashCode ^
+      conflictsAuto.hashCode ^
+      keepDays.hashCode ^
+      keepMb.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ShareDefaultsDto &&
+          runtimeType == other.runtimeType &&
+          perms == other.perms &&
+          conflictsAuto == other.conflictsAuto &&
+          keepDays == other.keepDays &&
+          keepMb == other.keepMb;
+}
+
+/// One of this device's shared folders.
+class ShareDto {
+  final String id;
+  final String name;
+  final String root;
+
+  /// Empty = all group members.
+  final List<String> devices;
+  final OverridesDto overrides;
+
+  /// With the defaults filled in.
+  final PermsDto effective;
+
+  const ShareDto({
+    required this.id,
+    required this.name,
+    required this.root,
+    required this.devices,
+    required this.overrides,
+    required this.effective,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      root.hashCode ^
+      devices.hashCode ^
+      overrides.hashCode ^
+      effective.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ShareDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          root == other.root &&
+          devices == other.devices &&
+          overrides == other.overrides &&
+          effective == other.effective;
+}
