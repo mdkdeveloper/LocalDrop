@@ -305,6 +305,9 @@ impl Shared {
 
         // Jobs in both directions run over this session from now on.
         self.start_link(Arc::clone(&s));
+        // Its shares, for uploads queued while it is away later (send ahead).
+        let me = Arc::clone(self);
+        tokio::spawn(async move { me.refresh_shares(id).await });
         let me = Arc::clone(self);
         tokio::spawn(async move {
             let why = s.closed().await;
@@ -376,6 +379,21 @@ pub(crate) mod tests {
 
     /// A node whose only network is loopback, trusted.
     pub(crate) fn node(pw: &str, name: &str) -> (Arc<Shared>, mpsc::UnboundedReceiver<NodeEvent>) {
+        node_with(
+            pw,
+            name,
+            DeviceIdentity::generate(),
+            Arc::new(localdrop_store::MemoryStore::new()),
+        )
+    }
+
+    /// Like [`node`], with a given identity and store: the same device started again.
+    pub(crate) fn node_with(
+        pw: &str,
+        name: &str,
+        identity: DeviceIdentity,
+        store: Arc<dyn localdrop_store::Store>,
+    ) -> (Arc<Shared>, mpsc::UnboundedReceiver<NodeEvent>) {
         let lo = NetInterface {
             name: "lo-test".into(),
             label: "lo-test".into(),
@@ -400,26 +418,19 @@ pub(crate) mod tests {
         settings.visible = false;
         let (tx, rx) = mpsc::unbounded_channel();
         let shared = Arc::new(
-            Shared::new(
-                settings,
-                None,
-                tx,
-                DeviceIdentity::generate(),
-                key(pw),
-                Arc::new(localdrop_store::MemoryStore::new()),
-            )
-            .with_lister(move || vec![lo.clone()])
-            // Plenty of space unless a test says otherwise; low space is rechecked fast.
-            .with_free_space(|_| Ok((1 << 50, 1 << 50)), Duration::from_millis(200))
-            // Small sizes, so tests see several units and segments.
-            .with_limits(localdrop_engine::Limits {
-                large_threshold: 64 * 1024,
-                bundle_target: 64 * 1024,
-                bundle_max_files: 50,
-                segment_len: 10_000,
-                chunk_len: 4096,
-                chunks_in_flight: 2,
-            }),
+            Shared::new(settings, None, tx, identity, key(pw), store)
+                .with_lister(move || vec![lo.clone()])
+                // Plenty of space unless a test says otherwise; low space is rechecked fast.
+                .with_free_space(|_| Ok((1 << 50, 1 << 50)), Duration::from_millis(200))
+                // Small sizes, so tests see several units and segments.
+                .with_limits(localdrop_engine::Limits {
+                    large_threshold: 64 * 1024,
+                    bundle_target: 64 * 1024,
+                    bundle_max_files: 50,
+                    segment_len: 10_000,
+                    chunk_len: 4096,
+                    chunks_in_flight: 2,
+                }),
         );
         (shared, rx)
     }

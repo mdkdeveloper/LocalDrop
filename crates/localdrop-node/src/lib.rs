@@ -16,6 +16,7 @@ mod events;
 pub mod fake;
 mod manifest;
 mod network;
+mod outbox;
 mod requests;
 pub mod settings;
 mod transfers;
@@ -27,9 +28,9 @@ use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use api::{
-    AcceptAnswer, BackupSetView, ConflictMode, Destination, DeviceView, FileState, FileView,
-    GroupInfo, JobAction, JobView, NetworkTrust, NetworkView, Presence, SendRequest,
-    SourceChangedChoice,
+    AcceptAnswer, BackupSetView, ChangedFile, ConflictMode, Destination, DeviceView, FileState,
+    FileView, GroupInfo, JobAction, JobView, NetworkTrust, NetworkView, Presence, SendRequest,
+    SourceChangedChoice, SourceChanges,
 };
 pub use config::{NodeConfig, OutboxStorage};
 pub use events::NodeEvent;
@@ -40,11 +41,11 @@ pub use localdrop_discovery::NetworkKey;
 pub use localdrop_fs::{
     Audience, ConflictPolicy, PermissionOverrides, Permissions, Restored, Retention, SetKind, Share,
 };
-use localdrop_protocol::{Cursor, DirEntry, Request, Response, SearchHit, ShareInfo};
-pub use localdrop_protocol::{DeleteMode, EntryKind, FileFailReason, SkipReason};
+use localdrop_protocol::{Cursor, DirEntry, Request, Response, SearchHit};
+pub use localdrop_protocol::{DeleteMode, EntryKind, FileFailReason, ShareInfo, SkipReason};
 pub use localdrop_store::{Direction, JobState};
 use localdrop_store::{Job, SourceStorage, Store};
-pub use settings::{NetworkSelection, OnNewNetwork, Settings, StateDir};
+pub use settings::{NetworkSelection, OnNewNetwork, PeerShares, Settings, StateDir};
 use tokio::sync::mpsc;
 
 use crate::network::{Shared, key_matches};
@@ -226,6 +227,7 @@ impl Node {
             return Err(Error::InvalidState);
         }
         self.shared.recover();
+        self.shared.expire_due();
         self.shared.start().await;
         Ok(())
     }
@@ -472,6 +474,7 @@ impl Node {
         for job in self.store.queue(&device, Direction::Outgoing)? {
             self.job_action(job.id, JobAction::Cancel)?;
         }
+        self.shared.forget_shares(&device);
         self.store.remove_device(&device)
     }
 
@@ -610,6 +613,8 @@ impl Node {
         if self.store.device(&req.target)?.is_none() {
             return Err(Error::UnknownDevice(req.target));
         }
+        self.shared
+            .check_upload_target(&req.target, &req.destination)?;
         let mut scanned = manifest::scan(&req.sources)?;
         let id = JobId::random();
         let storage = match &self.config.outbox_storage {
@@ -622,6 +627,25 @@ impl Node {
         };
         self.shared
             .insert_outgoing(id, req.target, scanned, req.destination, deferred, storage)
+    }
+
+    /// Number of files and total size of files and folders, from metadata only: what
+    /// the app shows before copying them into the outbox cache
+    /// (`OutboxStorage::CopyToCache`), or before sending.
+    pub fn measure_sources(&self, sources: Vec<PathBuf>) -> Result<(u32, u64)> {
+        let scanned = manifest::scan(&sources)?;
+        let files = scanned
+            .entries
+            .iter()
+            .filter(|e| e.manifest.kind == EntryKind::File)
+            .count() as u32;
+        Ok((files, scanned.total_bytes))
+    }
+
+    /// Whether files are copied when queued (`OutboxStorage::CopyToCache`, mobile):
+    /// then the app shows the size and asks before queuing large folders.
+    pub fn copies_to_outbox(&self) -> bool {
+        matches!(self.config.outbox_storage, OutboxStorage::CopyToCache(_))
     }
 
     /// All jobs in both directions, active ones in queue order first, then history.
@@ -732,9 +756,37 @@ impl Node {
         Ok(())
     }
 
-    /// Answers the "files changed" question for a queued job. (M5)
-    pub fn answer_source_changed(&self, _id: JobId, _choice: SourceChangedChoice) -> Result<()> {
-        Err(Error::NotImplemented("source changed"))
+    /// Answers "files changed since you queued them" for a job in `SourceChanged`:
+    /// send the current versions (missing files are skipped), skip the changed files,
+    /// cancel the job, or ask again later (the job stays in `SourceChanged`).
+    pub fn answer_source_changed(&self, id: JobId, choice: SourceChangedChoice) -> Result<()> {
+        if let Some(JobState::Cancelled) = self.shared.answer_source_changed(id, choice)? {
+            self.job_action(id, JobAction::Cancel)?;
+        }
+        Ok(())
+    }
+
+    /// What changed in the files of an outgoing job since it was queued, checked now
+    /// (to show the question again from Transfers).
+    pub fn source_changes(&self, id: JobId) -> Result<SourceChanges> {
+        let job = self.store.job(&id)?.ok_or(Error::NotFound)?;
+        if job.direction != Direction::Outgoing {
+            return Err(Error::InvalidState);
+        }
+        Ok(self.shared.source_changes(&job))
+    }
+
+    /// *Change destination* of an outgoing job that hasn't been accepted yet: the
+    /// receiver's inbox, or one of its shares where this device may upload (for an
+    /// offline device: as listed at the last connection).
+    pub fn change_destination(&self, id: JobId, destination: Destination) -> Result<()> {
+        self.shared.change_destination(id, destination)
+    }
+
+    /// Sets or clears when an outgoing job that hasn't started is dropped (Unix
+    /// seconds; it ends as `Expired`). A job the receiver has accepted is delivered.
+    pub fn set_job_expiry(&self, id: JobId, expires_unix: Option<u64>) -> Result<()> {
+        self.shared.set_job_expiry(id, expires_unix)
     }
 
     // -- Backups and app trash (M4c) ----------------------------------------------------
@@ -942,9 +994,19 @@ impl Node {
     /// Shares of an online peer that this device may see, with its permissions there.
     pub async fn remote_shares(&self, peer: DeviceId) -> Result<Vec<ShareInfo>> {
         match self.shared.request(&peer, Request::ListShares).await? {
-            Response::Shares(v) => Ok(v),
+            Response::Shares(v) => {
+                self.shared.cache_shares(peer, v.clone());
+                Ok(v)
+            }
             other => Err(requests::unexpected(other)),
         }
+    }
+
+    /// A peer's shares as they were at the last connection (empty if never seen): the
+    /// destinations an upload queued for it while it is offline may use (those with
+    /// `upload`). Refreshed every time it connects.
+    pub fn cached_shares(&self, peer: DeviceId) -> Vec<ShareInfo> {
+        self.shared.cached_shares(&peer)
     }
 
     /// One page of a folder in a peer's share (folders first).

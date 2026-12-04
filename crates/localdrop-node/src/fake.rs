@@ -97,6 +97,7 @@ fn job(
         bytes_done: 0,
         state: JobState::Waiting,
         created_unix: 1_763_200_000,
+        expires_unix: None,
     }
 }
 

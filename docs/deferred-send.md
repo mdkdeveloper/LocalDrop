@@ -35,7 +35,57 @@ Integrity is not checked at enqueue time: BLAKE3 hashes are computed during send
 ([transfers.md](transfers.md#performance)).
 
 Outbox metadata (jobs, manifests, state, progress) is stored in the node database
-(`redb`, planned; `MemoryStore` today).
+(`state.redb`), so the queue survives restarts of either device.
+
+## When files are checked
+
+A deferred job with `Reference` storage is compared with the disk (size and modification
+time of every file) right before it is offered for the first time, i.e. when the target
+has authenticated. Nothing changed → it is offered. Otherwise it goes to `SourceChanged`,
+the sender gets `SourceChanged{id, changed, missing, unchanged}` (changed files with
+their sizes then and now) and the job is skipped until `answer_source_changed`:
+
+| Answer | Effect |
+|---|---|
+| `SendCurrent` | The manifest takes the current sizes and times; missing files are skipped when sending (`Skipped(SourceMissing)`). |
+| `SkipChanged` | The manifest stays; changed and missing files are skipped when sending (`Skipped(SourceChanged)` / `SourceMissing`). |
+| `Cancel` | The job is cancelled. |
+| `Later` | Nothing; the job stays `SourceChanged` and `source_changes(id)` shows the question again. |
+
+Either of the first two marks the job as checked (the sender's record of the job exists
+from then on), so it is not checked again. Once sending runs, changes are handled per
+file as in [transfers.md](transfers.md#source-file-changes-during-sending). Cached copies
+(`CopyToCache`) are not checked: they belong to the app.
+
+## Before the job starts
+
+A job has *started* once the receiver accepted it. Until then:
+
+- **Expiry** (`set_job_expiry(id, Option<unix>)`, optional): a sweep at start and every
+  30 s, and a check before each offer, move it to `Expired` (cached copies are deleted;
+  an open request on the receiver is withdrawn with `JobCancel`). A job that has started
+  is delivered whatever its expiry says.
+- **Change destination** (`change_destination(id, Destination)`, while `Waiting`,
+  `Paused` or `SourceChanged`): the inbox, or a share. A receiver that already knows the
+  job (an earlier offer went unanswered) takes the new destination from the next offer.
+
+Both emit `JobUpdated{job}`.
+
+## Cached peer shares
+
+Every time a device authenticates, the node fetches its `ListShares` and keeps the
+result in `settings.json` (`peer_shares`; also refreshed by `remote_shares`, dropped by
+`forget_device`). `cached_shares(peer)` returns it. Queuing an upload for an offline
+device, or changing a waiting job's destination to a share, needs that share to have
+listed `upload` for this device; otherwise `PermissionDenied`. For an online device the
+owner decides when it is offered. On delivery the owner always checks again: if the
+permission was taken back, the job ends `Rejected` (`JobReject{Denied}`).
+
+## Copies on mobile
+
+With `CopyToCache` the app calls `measure_sources(paths) -> (files, bytes)` first
+(metadata only), shows the size and asks before queuing large folders;
+`copies_to_outbox()` says whether this node copies.
 
 ## State machine
 

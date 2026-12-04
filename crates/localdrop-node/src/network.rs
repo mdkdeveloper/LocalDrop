@@ -365,6 +365,14 @@ impl Shared {
         let me = Arc::clone(self);
         run.tasks
             .push(tokio::spawn(async move { me.accept_loop().await }));
+        let me = Arc::clone(self);
+        run.tasks.push(tokio::spawn(async move {
+            let mut tick = tokio::time::interval(crate::outbox::EXPIRY_SWEEP);
+            loop {
+                tick.tick().await;
+                me.expire_due();
+            }
+        }));
         drop(run);
         self.reconcile().await;
         self.dial_remembered();
