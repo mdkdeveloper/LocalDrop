@@ -85,6 +85,18 @@ pub struct KnownNetwork {
     pub last_seen_unix: u64,
 }
 
+/// Another device's shares as this device saw them at the last connection, for uploads
+/// queued while it is offline (`docs/deferred-send.md#rules`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerShares {
+    /// The other device.
+    pub device: localdrop_core::DeviceId,
+    /// Its shares visible to this device, with this device's permissions there.
+    pub shares: Vec<localdrop_protocol::ShareInfo>,
+    /// When the list was fetched (Unix seconds).
+    pub fetched_unix: u64,
+}
+
 /// Everything persisted besides the keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
@@ -114,6 +126,9 @@ pub struct Settings {
     /// Shared folders and their app-wide defaults (`docs/shares.md`).
     #[serde(default)]
     pub shares: localdrop_fs::ShareConfig,
+    /// Other devices' shares from the last connection (send ahead into shares).
+    #[serde(default)]
+    pub peer_shares: Vec<PeerShares>,
 }
 
 impl Settings {
@@ -130,6 +145,7 @@ impl Settings {
             kdf: KdfParams::V1,
             inbox_dir: None,
             shares: localdrop_fs::ShareConfig::default(),
+            peer_shares: Vec::new(),
         }
     }
 

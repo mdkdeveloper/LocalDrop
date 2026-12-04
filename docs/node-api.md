@@ -108,7 +108,12 @@ keeps discovery running.
 | `answer_request(id, AcceptAnswer{accept, always})` | ✔; `always` sets the device's override to auto-accept; unanswered requests are declined after 10 minutes (`JobReject{NoAnswer}`, `DecisionMade` closes the dialog) | `incoming`, `d-incoming` |
 | `inbox_dir()` / `set_inbox_dir(path)` — saved in the settings | ✔ | `settings`, `d-general` |
 | `answer_conflict(id, Option<ConflictMode>)` — `None` cancels; on the sender or the owner, the first answer wins | ✔ (M4b) | `conflict`, `d-conflict`, `mirror`, `d-mirror` |
-| `answer_source_changed(id, SourceChangedChoice)` | M5 | `changed`, `d-changed` |
+| `answer_source_changed(id, SourceChangedChoice)` — `SendCurrent`, `SkipChanged`, `Cancel`, `Later` | ✔ (M5) | `changed`, `d-changed` |
+| `source_changes(id) -> SourceChanges{changed: [ChangedFile{path, size_before, size_now}], missing, unchanged}` — checked now | ✔ (M5) | `changed`, `d-changed` |
+| `change_destination(id, Destination)` — outgoing, not accepted yet, `Waiting` / `Paused` / `SourceChanged` | ✔ (M5) | `files-offline`, `d-offline` |
+| `set_job_expiry(id, Option<unix>)` — dropped as `Expired` if it hasn't started by then | ✔ (M5) | `files-offline`, `d-offline` |
+| `cached_shares(peer) -> Vec<ShareInfo>` — the peer's shares at its last connection | ✔ (M5) | `files-offline`, `d-offline` |
+| `measure_sources(paths) -> (files, bytes)`, `copies_to_outbox()` — the size prompt before copying | ✔ (M5) | `send` (mobile) |
 
 Queued jobs to a device are offered as soon as it is connected, in queue order; while one
 job waits for the receiver's answer, the next ones go ahead. Progress arrives as
@@ -132,7 +137,13 @@ are copied into `<cache>/<job id>/` and the copies are deleted when the job is c
 The job name is the item's name, or *"first and N more"* for several items.
 
 `JobView{id, peer, direction: Outgoing|Incoming, name, destination, deferred, files_total,
-bytes_total, bytes_done, state, created_unix}`. `JobState` values and which actions fit
+bytes_total, bytes_done, state, created_unix, expires_unix}`.
+
+Send ahead (M5, [deferred-send.md](deferred-send.md)): a deferred job is checked against
+the disk before its first offer; changes put it in `SourceChanged` with a
+`SourceChanged` event. Uploads into a share of an offline device need that share to
+have allowed `upload` at the last connection (`PermissionDenied` otherwise); the owner
+checks again on delivery. `JobState` values and which actions fit
 each state: [transfers.md](transfers.md#job-actions).
 
 ### Remote shares (M4)
@@ -194,11 +205,12 @@ All variants of `NodeEvent` (`#[non_exhaustive]`: the app must handle unknown on
 | `JobAdded{job}` | new row in a queue | transfers |
 | `JobStateChanged{id, state}` | state change | row, details |
 | `JobProgress{id, bytes_done, bytes_total, speed_bps}` | ~4/s for the job in flight | row, details, tray |
+| `JobUpdated{job}` | destination or expiry changed | row |
 | `JobRemoved{id}` | row cleared | transfers |
 | `IncomingRequest{id, from, name, files, bytes, destination}` | accept policy `Ask` | `incoming`, `d-incoming`, notification |
 | `ConflictAsked{id, conflicts, allowed_modes, removes_total, removes}` | dialog on both sides; `removes*` for the `Mirror` confirmation | `conflict`, `d-conflict`, `mirror`, `d-mirror` |
 | `DecisionMade{id}` | answered on the other side; close the dialog | — |
-| `SourceChanged{id, changed, missing}` | queued files changed | `changed`, `d-changed` |
+| `SourceChanged{id, changed, missing, unchanged}` | queued files changed; `changed` with sizes then and now | `changed`, `d-changed` |
 | `LowSpace{id, free, needed}` | receiver almost full | `low-space`, `d-low-space` |
 | `Error{message}` | failure outside a job | banner / toast |
 

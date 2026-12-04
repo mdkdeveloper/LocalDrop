@@ -4,7 +4,7 @@ use localdrop_core::{DeviceId, JobId};
 use localdrop_protocol::ConflictMode;
 use localdrop_store::JobState;
 
-use crate::api::{Destination, JobView};
+use crate::api::{ChangedFile, Destination, JobView};
 
 /// Something the UI may want to show. Delivered in order on one channel
 /// (FFI-friendly: no callbacks into Dart).
@@ -74,6 +74,11 @@ pub enum NodeEvent {
         /// Current speed, bytes per second.
         speed_bps: u64,
     },
+    /// A job's destination or expiry changed (send ahead); replace the row.
+    JobUpdated {
+        /// The row as it is now.
+        job: JobView,
+    },
     /// A job was removed from the list.
     JobRemoved {
         /// Job id.
@@ -113,14 +118,17 @@ pub enum NodeEvent {
         /// Job id.
         id: JobId,
     },
-    /// Sender: files of a queued job changed or disappeared before it started.
+    /// Sender: files of a queued job changed or disappeared before it started; the job
+    /// waits in `SourceChanged` for `answer_source_changed`.
     SourceChanged {
         /// Job id.
         id: JobId,
-        /// Relative paths that changed.
-        changed: Vec<String>,
+        /// Files that changed, with their sizes then and now.
+        changed: Vec<ChangedFile>,
         /// Relative paths that are gone.
         missing: Vec<String>,
+        /// Files that are as they were.
+        unchanged: u32,
     },
     /// The receiver's destination is almost full; the job is paused.
     LowSpace {

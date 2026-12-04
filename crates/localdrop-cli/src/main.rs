@@ -124,13 +124,46 @@ enum Command {
         #[arg(long, default_value_t = 15)]
         wait: u64,
     },
-    /// Queue files for a known device; delivered when it comes online (M5).
+    /// Queue files for a known device; delivered when it comes online (send ahead).
     Queue {
         /// A known device: id, the start of one, or its name.
         device: String,
         /// Files and folders to queue.
         #[arg(required = true)]
         files: Vec<PathBuf>,
+        /// Upload into one of its shared folders (`<share>/<path>`) instead of its
+        /// inbox; the share must have allowed uploads at the last connection.
+        #[arg(long)]
+        into: Option<String>,
+        /// Drop the job if it hasn't started within this many hours.
+        #[arg(long)]
+        expires: Option<f64>,
+    },
+    /// Queued files changed since they were queued: show what changed, or answer with
+    /// `current` (send them as they are now), `skip` (skip the changed ones) or `cancel`.
+    Changed {
+        /// Job id or its start.
+        job: String,
+        /// current, skip or cancel.
+        answer: Option<String>,
+    },
+    /// Change where a waiting job goes: `inbox`, or `<share>/<path>` of the device.
+    Dest {
+        /// Job id or its start.
+        job: String,
+        /// `inbox` or `<share>/<path>`.
+        into: String,
+    },
+    /// Set when a queued job is dropped if it hasn't started (hours from now), or
+    /// `--never`.
+    Expire {
+        /// Job id or its start.
+        job: String,
+        /// Hours from now.
+        hours: Option<f64>,
+        /// Clear the expiry.
+        #[arg(long, conflicts_with = "hours")]
+        never: bool,
     },
     /// Show the job queues and history.
     Jobs,
@@ -656,7 +689,12 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
             }
         }
 
-        Command::Queue { device, files } => {
+        Command::Queue {
+            device,
+            files,
+            into,
+            expires,
+        } => {
             let (node, _) = open(&dir)?;
             let q = device.trim().to_lowercase();
             let Some(d) = node.devices()?.into_iter().find(|d| {
@@ -667,16 +705,100 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
                 eprintln!("“{device}” isn't a known device; it must have been online once.");
                 return Err(localdrop_core::Error::NotFound);
             };
+            let destination = match into {
+                None => Destination::Inbox,
+                Some(into) => cached_destination(&node, d.id, &into)?,
+            };
+            if node.copies_to_outbox() {
+                let (n, bytes) = node.measure_sources(files.clone())?;
+                println!("copying {n} file(s), {} into the outbox…", size(bytes));
+            }
             let id = node.queue_send(SendRequest {
                 target: d.id,
                 sources: files,
-                destination: Destination::Inbox,
+                destination,
             })?;
+            if let Some(h) = expires {
+                node.set_job_expiry(id, Some(unix_now() + (h * 3600.0) as u64))?;
+            }
             println!(
                 "queued for {} ({}); it is sent the next time both are running (`localdrop run`)",
                 d.name,
                 &id.to_string()[..8]
             );
+            Ok(())
+        }
+
+        Command::Changed { job, answer } => {
+            let (node, _) = open(&dir)?;
+            let id = find_job(&node, &job)?;
+            let Some(answer) = answer else {
+                let c = node.source_changes(id)?;
+                if c.is_empty() {
+                    println!("no file changed");
+                }
+                for f in &c.changed {
+                    println!(
+                        "changed  {}  {} → {}",
+                        f.path,
+                        size(f.size_before),
+                        size(f.size_now)
+                    );
+                }
+                for p in &c.missing {
+                    println!("missing  {p}");
+                }
+                println!("{} file(s) unchanged", c.unchanged);
+                return Ok(());
+            };
+            let choice = match answer.as_str() {
+                "current" => localdrop_node::SourceChangedChoice::SendCurrent,
+                "skip" => localdrop_node::SourceChangedChoice::SkipChanged,
+                "cancel" => localdrop_node::SourceChangedChoice::Cancel,
+                _ => {
+                    eprintln!("answer current, skip or cancel");
+                    return Err(localdrop_core::Error::InvalidState);
+                }
+            };
+            node.answer_source_changed(id, choice)?;
+            println!("done; the job is sent the next time both are running");
+            Ok(())
+        }
+
+        Command::Dest { job, into } => {
+            let (node, _) = open(&dir)?;
+            let id = find_job(&node, &job)?;
+            let peer = node
+                .jobs()?
+                .into_iter()
+                .find(|j| j.id == id)
+                .map(|j| j.peer)
+                .ok_or(localdrop_core::Error::NotFound)?;
+            let dest = if into.eq_ignore_ascii_case("inbox") {
+                Destination::Inbox
+            } else {
+                cached_destination(&node, peer, &into)?
+            };
+            node.change_destination(id, dest)?;
+            println!("destination changed");
+            Ok(())
+        }
+
+        Command::Expire { job, hours, never } => {
+            let (node, _) = open(&dir)?;
+            let id = find_job(&node, &job)?;
+            let at = match (hours, never) {
+                (_, true) | (None, false) => None,
+                (Some(h), false) => Some(unix_now() + (h * 3600.0) as u64),
+            };
+            node.set_job_expiry(id, at)?;
+            match at {
+                Some(_) => println!(
+                    "expires in {} h unless it has started",
+                    hours.unwrap_or(0.0)
+                ),
+                None => println!("no expiry"),
+            }
             Ok(())
         }
 
@@ -952,8 +1074,21 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
                     Direction::Outgoing => format!("→ {peer}"),
                     Direction::Incoming => format!("← {peer}"),
                 };
+                let expires = match j.expires_unix {
+                    Some(t) if j.state.is_active() => {
+                        format!(
+                            " · expires in {} h",
+                            t.saturating_sub(unix_now()).div_ceil(3600)
+                        )
+                    }
+                    _ => String::new(),
+                };
+                let into = match &j.destination {
+                    Destination::Share { .. } => " (into a shared folder)",
+                    _ => "",
+                };
                 println!(
-                    "{}  {:<28} {:<18} {:>9} / {:<9} {}",
+                    "{}  {:<28} {:<18} {:>9} / {:<9} {}{into}{expires}",
                     &j.id.to_string()[..8],
                     j.name,
                     arrow,
@@ -965,6 +1100,71 @@ async fn run(cmd: Command, dir: StateDir) -> localdrop_core::Result<()> {
             Ok(())
         }
     }
+}
+
+/// A job by id or the start of one (at least 4 characters).
+fn find_job(node: &Node, q: &str) -> localdrop_core::Result<localdrop_core::JobId> {
+    let q = q.trim().to_lowercase();
+    let hits: Vec<_> = node
+        .jobs()?
+        .into_iter()
+        .filter(|j| q.len() >= 4 && j.id.to_string().starts_with(&q))
+        .collect();
+    match hits.as_slice() {
+        [j] => Ok(j.id),
+        [] => {
+            eprintln!("no job “{q}” (see `localdrop jobs`)");
+            Err(localdrop_core::Error::NotFound)
+        }
+        _ => {
+            eprintln!("“{q}” matches several jobs; give more of the id");
+            Err(localdrop_core::Error::InvalidState)
+        }
+    }
+}
+
+/// `<share>/<path>` on a device, from its share list as of the last connection.
+fn cached_destination(
+    node: &Node,
+    peer: DeviceId,
+    into: &str,
+) -> localdrop_core::Result<Destination> {
+    let into = into.trim_matches('/');
+    let (first, rest) = into.split_once('/').unwrap_or((into, ""));
+    let q = first.to_lowercase();
+    let shares = node.cached_shares(peer);
+    let share = shares
+        .iter()
+        .find(|s| {
+            s.name.to_lowercase() == q || (q.len() >= 4 && s.share_id.to_string().starts_with(&q))
+        })
+        .ok_or_else(|| {
+            let names: Vec<_> = shares
+                .iter()
+                .filter(|s| s.permissions.upload)
+                .map(|s| s.name.as_str())
+                .collect();
+            if names.is_empty() {
+                eprintln!("no shared folder there allowed uploads at the last connection");
+            } else {
+                eprintln!(
+                    "no shared folder “{first}”; you could upload to: {}",
+                    names.join(", ")
+                );
+            }
+            localdrop_core::Error::NotFound
+        })?;
+    Ok(Destination::Share {
+        share_id: share.share_id,
+        path: rest.to_owned(),
+    })
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// A shared folder of this device by name or id prefix.
@@ -1397,6 +1597,21 @@ fn print_event(node: &Node, ev: &NodeEvent) {
             println!("{t} job {}: {}", &id.to_string()[..8], state_text(*state))
         }
         NodeEvent::JobProgress { .. } => {}
+        NodeEvent::SourceChanged {
+            id,
+            changed,
+            missing,
+            unchanged,
+        } => {
+            let id = &id.to_string()[..8];
+            println!(
+                "{t} job {id}: {} file(s) changed and {} missing since queued ({unchanged} unchanged)",
+                changed.len(),
+                missing.len()
+            );
+            println!("{t}   `localdrop changed {id}` to see them; answer current, skip or cancel");
+        }
+        NodeEvent::JobUpdated { .. } => {}
         other => println!("{t} {other:?}"),
     }
 }

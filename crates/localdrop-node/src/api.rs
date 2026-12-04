@@ -72,6 +72,8 @@ pub struct JobView {
     pub state: JobState,
     /// Unix time (seconds) of creation.
     pub created_unix: u64,
+    /// Send ahead: the job is dropped if it hasn't started by then (Unix seconds).
+    pub expires_unix: Option<u64>,
 }
 
 impl From<&Job> for JobView {
@@ -92,6 +94,7 @@ impl From<&Job> for JobView {
             bytes_done: j.bytes_done,
             state: j.state,
             created_unix: j.created_unix,
+            expires_unix: j.expires_unix,
         }
     }
 }
@@ -195,6 +198,36 @@ pub enum SourceChangedChoice {
     Cancel,
     /// Ask again later.
     Later,
+}
+
+/// A queued file that is no longer as it was when the job was queued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    /// Relative path inside the job, `/`-separated.
+    pub path: String,
+    /// Size when queued.
+    pub size_before: u64,
+    /// Size now.
+    pub size_now: u64,
+}
+
+/// What changed in the files of a queued job since it was queued (`changed` /
+/// `d-changed`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceChanges {
+    /// Files with another size or modification time.
+    pub changed: Vec<ChangedFile>,
+    /// Relative paths of files that are gone (deleted, moved, unreadable).
+    pub missing: Vec<String>,
+    /// Files that are as they were.
+    pub unchanged: u32,
+}
+
+impl SourceChanges {
+    /// Nothing changed.
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.missing.is_empty()
+    }
 }
 
 /// Trust state of a remembered network.

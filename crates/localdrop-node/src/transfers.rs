@@ -503,7 +503,9 @@ impl Link {
             return;
         };
         for head in queue {
-            if head.state == JobState::Paused || self.held.contains(&head.id) {
+            if matches!(head.state, JobState::Paused | JobState::SourceChanged)
+                || self.held.contains(&head.id)
+            {
                 continue;
             }
             if let Some(o) = self.out.get(&head.id) {
@@ -518,7 +520,10 @@ impl Link {
                 continue;
             }
             if let Some(job) = self.job(&head.id) {
-                self.offer(&job).await;
+                // Send ahead: expired, or its files changed since it was queued.
+                if self.shared.ready_to_offer(&job) {
+                    self.offer(&job).await;
+                }
             }
         }
     }
@@ -640,6 +645,8 @@ impl Link {
             .filter(|i| Some(*i) != resumed)
             .collect();
         self.shared.update_recv(&id, |st| {
+            // The job has started: its destination and expiry are fixed now.
+            st.accepted = true;
             for i in not_sent {
                 if !st.done.contains_key(&i)
                     && !st.failed.contains_key(&i)
@@ -844,6 +851,13 @@ impl Link {
                             .put_receiver_state(&id, &ReceiverState::default());
                     }
                     let accepted = st.is_some_and(|s| s.accepted);
+                    // Send ahead: the sender may change the destination until the job
+                    // is accepted (checked against our shares above).
+                    if !accepted && j.destination != offer.destination {
+                        let _ = self.shared.store.update_job(&id, &mut |x| {
+                            x.destination = offer.destination.clone();
+                        });
+                    }
                     if accepted {
                         self.accept(id).await;
                     } else {

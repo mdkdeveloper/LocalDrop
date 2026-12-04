@@ -23,7 +23,8 @@ Linux and macOS — with no cloud, no account, and no strangers.
 > at the last verified 64 MiB segment, even after a crash. The desktop app sends files
 > and folders, shows the queues with transfer details, and retries failed files (M3).
 > Folders can be shared with the group, browsed, downloaded from and uploaded into, with
-> conflict handling and backups of replaced files (M4). Send-ahead comes next (M5). See [docs/roadmap.md](docs/roadmap.md).
+> conflict handling and backups of replaced files (M4). Files queued for a device that is offline are delivered when it comes back, also into
+> its shared folders; changed files are asked about first (M5 core and CLI). See [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 
@@ -80,6 +81,10 @@ localdrop ping "Desk PC"                                       # round trip over
 localdrop run --inbox ~/Incoming                               # receive (default Downloads/LocalDrop)
 localdrop send "Desk PC" photos/ notes.txt                     # send files and folders, with progress
 localdrop queue "Desk PC" big.iso                              # deliver when both run next time
+localdrop queue "Desk PC" report.pdf --into Projects --expires 48  # into its share, drop after 2 days
+localdrop changed <job>                                        # queued files changed: see what
+localdrop changed <job> current                                # …and send them as they are now
+localdrop dest <job> inbox                                     # change where a waiting job goes
 localdrop jobs                                                 # queues and history
 localdrop share add ~/Photos --upload --delete trash           # let the group use a folder
 localdrop ls "Desk PC" Photos/2024                             # browse another device's share
