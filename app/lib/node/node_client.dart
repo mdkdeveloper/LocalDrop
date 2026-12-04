@@ -166,6 +166,30 @@ abstract class NodeClient {
     List<String> paths,
   );
 
+  // -- send ahead (M5) --
+
+  /// [device]'s shares as of its last connection: where an upload queued while it
+  /// is offline may go (those with `upload`).
+  Future<List<RemoteShare>> cachedShares(String device);
+
+  /// Whether queued files are copied into the app cache (mobile): then the size is
+  /// shown and confirmed before queuing.
+  Future<bool> copiesToOutbox();
+
+  /// Number of files and total size (metadata only).
+  Future<(int, int)> measureSources(List<String> paths);
+
+  /// What changed in a queued job's files, checked now.
+  Future<SourceChanges> sourceChanges(String id);
+
+  Future<void> answerSourceChanged(String id, SourceChangedChoice choice);
+
+  /// [share] null = the inbox.
+  Future<void> changeDestination(String id, {String? share, String path = ''});
+
+  /// [expiresUnix] null = never.
+  Future<void> setJobExpiry(String id, int? expiresUnix);
+
   // -- backups and the app trash (M4c) --
 
   /// Newest first; [share] null = all folders.

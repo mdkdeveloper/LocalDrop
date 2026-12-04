@@ -24,7 +24,7 @@ Linux and macOS — with no cloud, no account, and no strangers.
 > and folders, shows the queues with transfer details, and retries failed files (M3).
 > Folders can be shared with the group, browsed, downloaded from and uploaded into, with
 > conflict handling and backups of replaced files (M4). Files queued for a device that is offline are delivered when it comes back, also into
-> its shared folders; changed files are asked about first (M5 core and CLI). See [docs/roadmap.md](docs/roadmap.md).
+> its shared folders; changed files are asked about first (M5). See [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 

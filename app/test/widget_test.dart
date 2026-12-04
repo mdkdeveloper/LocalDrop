@@ -65,7 +65,7 @@ void main() {
     // Offline device page explains send-ahead.
     await tester.tap(find.text('Living room PC'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('go out automatically'), findsOneWidget);
+    expect(find.textContaining("are sent automatically when"), findsOneWidget);
     expect(find.text('Project files'), findsOneWidget);
   });
 

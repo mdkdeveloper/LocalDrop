@@ -25,6 +25,15 @@ class ConflictDecision extends PendingDecision {
   String get jobId => conflict.id;
 }
 
+/// Queued files changed before the job started (`changed` / `d-changed`).
+class SourceChangedDecision extends PendingDecision {
+  const SourceChangedDecision(this.id, this.changes);
+  final String id;
+  final SourceChanges changes;
+  @override
+  String get jobId => id;
+}
+
 /// Everything the screens show, rebuilt from [NodeEvent]s.
 class AppState extends ChangeNotifier {
   AppState(this.node);
@@ -131,6 +140,17 @@ class AppState extends ChangeNotifier {
         final j = jobs[id];
         if (j != null) jobs[id] = j.copyWith(state: state);
         if (state != JobState.lowSpace) lowSpace.remove(id);
+        if (state != JobState.sourceChanged) {
+          decisions.removeWhere(
+            (d) => d is SourceChangedDecision && d.jobId == id,
+          );
+        }
+      case JobUpdated(:final job):
+        final j = jobs[job.id];
+        jobs[job.id] = j == null ? job : j.updatedFrom(job);
+      case SourceChanged(:final id, :final changes):
+        decisions.removeWhere((d) => d is SourceChangedDecision && d.id == id);
+        decisions.add(SourceChangedDecision(id, changes));
       case JobProgress(:final id, :final bytesDone, :final speedBps):
         final j = jobs[id];
         if (j != null) {
@@ -185,6 +205,47 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     return _run(() => node.answerConflict(id, mode));
   }
+
+  // -- send ahead --
+
+  /// Answers "files changed since you queued them"; *Later* only closes the dialog
+  /// (the job keeps waiting for an answer, [reviewSourceChanges] asks again).
+  Future<void> answerSourceChanged(String id, SourceChangedChoice choice) {
+    decisions.removeWhere((d) => d is SourceChangedDecision && d.id == id);
+    notifyListeners();
+    return _run(() => node.answerSourceChanged(id, choice));
+  }
+
+  /// Opens the "files changed" question again for a job in `sourceChanged`.
+  Future<void> reviewSourceChanges(String id) => _run(() async {
+    final changes = await node.sourceChanges(id);
+    decisions.removeWhere((d) => d is SourceChangedDecision && d.id == id);
+    decisions.add(SourceChangedDecision(id, changes));
+    notifyListeners();
+  });
+
+  /// [share] null = the device's inbox.
+  Future<void> changeDestination(
+    String id, {
+    String? share,
+    String path = '',
+  }) => _run(() => node.changeDestination(id, share: share, path: path));
+
+  /// [expiresUnix] null = never.
+  Future<void> setJobExpiry(String id, int? expiresUnix) =>
+      _run(() => node.setJobExpiry(id, expiresUnix));
+
+  /// Shares of [device] as of its last connection.
+  Future<List<RemoteShare>> cachedShares(String device) =>
+      node.cachedShares(device);
+
+  /// Uploads into a share of [device] (online or not).
+  Future<void> sendToShare(
+    String device,
+    String share,
+    String path,
+    List<String> paths,
+  ) => _run(() => node.sendToShare(device, share, path, paths));
 
   /// Answers "Trust “Office-5G”?": Trust this network / Not now / Never ask.
   Future<void> answerNetwork({required bool trust, bool neverAsk = false}) {

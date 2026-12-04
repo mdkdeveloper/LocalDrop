@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `conflict_mode_in`, `conflict_mode`, `delete_mode_in`, `delete_mode`, `destination`, `device_id`, `event`, `job_id`, `job_state`, `kind`, `new`, `on_rt`, `parse_network_key`, `perms`, `retention_in`, `set_kind`, `share_id`, `share_parts`
+// These functions are ignored because they are not marked as `pub`: `changed_files`, `conflict_mode_in`, `conflict_mode`, `delete_mode_in`, `delete_mode`, `destination`, `device_id`, `event`, `job_id`, `job_state`, `kind`, `new`, `on_rt`, `parse_network_key`, `perms`, `remote_share`, `retention_in`, `set_kind`, `share_id`, `share_parts`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`, `from`
 
 /// The per-user state folder (`$LOCALDROP_HOME` or the platform default).
@@ -52,6 +52,11 @@ abstract class LdNode implements RustOpaqueInterface {
     required bool always,
   });
 
+  void answerSourceChanged({
+    required String id,
+    required SourceChangedChoiceDto choice,
+  });
+
   List<BackupFileDto> backupFiles({
     required String share,
     required bool trash,
@@ -60,6 +65,17 @@ abstract class LdNode implements RustOpaqueInterface {
 
   /// Backup sets and app-trash entries; `share` None = all folders.
   List<BackupSetDto> backups({String? share});
+
+  /// A device's shares as of its last connection: where an upload queued while it is
+  /// offline may go (those with `upload`).
+  List<RemoteShareDto> cachedShares({required String device});
+
+  /// *Change destination* of a waiting job: `share` None = the inbox.
+  void changeDestination({
+    required String id,
+    String? share,
+    required String path,
+  });
 
   Future<GroupInfoDto> changePassword({
     required String current,
@@ -75,6 +91,10 @@ abstract class LdNode implements RustOpaqueInterface {
     required String address,
     required bool remember,
   });
+
+  /// Whether queued files are copied into the app cache (mobile): then ask before
+  /// copying a lot.
+  bool copiesToOutbox();
 
   void deleteBackup({
     required String share,
@@ -148,6 +168,9 @@ abstract class LdNode implements RustOpaqueInterface {
     required String path,
   });
 
+  /// Files and total size of files and folders (metadata only).
+  Future<MeasureDto> measureSources({required List<String> paths});
+
   NetworkSettingsDto networkSettings();
 
   List<NetworkDto> networks();
@@ -205,6 +228,9 @@ abstract class LdNode implements RustOpaqueInterface {
 
   void setInboxDir({required String dir});
 
+  /// Drops the job if it hasn't started by `expires_unix`; `None` = never.
+  void setJobExpiry({required String id, BigInt? expiresUnix});
+
   Future<void> setNetworkSettings({required NetworkSettingsDto settings});
 
   Future<void> setNetworkTrust({
@@ -219,6 +245,9 @@ abstract class LdNode implements RustOpaqueInterface {
   ShareDefaultsDto shareDefaults();
 
   List<ShareDto> shares();
+
+  /// What changed in a queued job's files, checked now.
+  SourceChangesDto sourceChanges({required String id});
 
   Future<void> start();
 
@@ -303,6 +332,31 @@ class BackupSetDto {
           from == other.from &&
           files == other.files &&
           bytes == other.bytes;
+}
+
+/// A queued file that changed since it was queued.
+class ChangedFileDto {
+  final String path;
+  final BigInt sizeBefore;
+  final BigInt sizeNow;
+
+  const ChangedFileDto({
+    required this.path,
+    required this.sizeBefore,
+    required this.sizeNow,
+  });
+
+  @override
+  int get hashCode => path.hashCode ^ sizeBefore.hashCode ^ sizeNow.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChangedFileDto &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          sizeBefore == other.sizeBefore &&
+          sizeNow == other.sizeNow;
 }
 
 enum ConflictModeDto {
@@ -456,8 +510,12 @@ class EventDto {
   /// ConflictAsked: the modes that may be chosen.
   final List<ConflictModeDto> modes;
 
-  /// ConflictAsked: the first files `Mirror` would remove (their count is in `a`).
+  /// ConflictAsked: the first files `Mirror` would remove (their count is in `a`);
+  /// SourceChanged: the missing files.
   final List<String> paths;
+
+  /// SourceChanged: the changed files.
+  final List<ChangedFileDto> changed;
 
   const EventDto({
     required this.kind,
@@ -474,6 +532,7 @@ class EventDto {
     this.destination,
     required this.modes,
     required this.paths,
+    required this.changed,
   });
 
   @override
@@ -491,7 +550,8 @@ class EventDto {
       c.hashCode ^
       destination.hashCode ^
       modes.hashCode ^
-      paths.hashCode;
+      paths.hashCode ^
+      changed.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -511,7 +571,8 @@ class EventDto {
           c == other.c &&
           destination == other.destination &&
           modes == other.modes &&
-          paths == other.paths;
+          paths == other.paths &&
+          changed == other.changed;
 }
 
 enum EventKind {
@@ -529,6 +590,12 @@ enum EventKind {
   conflictAsked,
   decisionMade,
   lowSpace,
+
+  /// Queued files changed: `count` unchanged, `paths` missing, `changed` the rest.
+  sourceChanged,
+
+  /// A job's destination or expiry changed: replace the row with `job`.
+  jobUpdated,
   error,
 
   /// A newer event this app version doesn't know; ignore it.
@@ -615,6 +682,9 @@ class JobDto {
   final JobStateDto state;
   final BigInt createdUnix;
 
+  /// Send ahead: dropped if it hasn't started by then (Unix seconds).
+  final BigInt? expiresUnix;
+
   const JobDto({
     required this.id,
     required this.peer,
@@ -627,6 +697,7 @@ class JobDto {
     required this.bytesDone,
     required this.state,
     required this.createdUnix,
+    this.expiresUnix,
   });
 
   @override
@@ -641,7 +712,8 @@ class JobDto {
       bytesTotal.hashCode ^
       bytesDone.hashCode ^
       state.hashCode ^
-      createdUnix.hashCode;
+      createdUnix.hashCode ^
+      expiresUnix.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -658,7 +730,8 @@ class JobDto {
           bytesTotal == other.bytesTotal &&
           bytesDone == other.bytesDone &&
           state == other.state &&
-          createdUnix == other.createdUnix;
+          createdUnix == other.createdUnix &&
+          expiresUnix == other.expiresUnix;
 }
 
 enum JobStateDto {
@@ -676,6 +749,25 @@ enum JobStateDto {
   failed,
   cancelled,
   expired,
+}
+
+/// Files and total size of what is about to be queued.
+class MeasureDto {
+  final int files;
+  final BigInt bytes;
+
+  const MeasureDto({required this.files, required this.bytes});
+
+  @override
+  int get hashCode => files.hashCode ^ bytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MeasureDto &&
+          runtimeType == other.runtimeType &&
+          files == other.files &&
+          bytes == other.bytes;
 }
 
 class NetworkDto {
@@ -1049,4 +1141,32 @@ class ShareDto {
           devices == other.devices &&
           overrides == other.overrides &&
           effective == other.effective;
+}
+
+/// The sender's answer to "files changed since you queued them".
+enum SourceChangedChoiceDto { sendCurrent, skipChanged, cancel, later }
+
+/// What changed in a queued job's files (`changed` / `d-changed`).
+class SourceChangesDto {
+  final List<ChangedFileDto> changed;
+  final List<String> missing;
+  final int unchanged;
+
+  const SourceChangesDto({
+    required this.changed,
+    required this.missing,
+    required this.unchanged,
+  });
+
+  @override
+  int get hashCode => changed.hashCode ^ missing.hashCode ^ unchanged.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SourceChangesDto &&
+          runtimeType == other.runtimeType &&
+          changed == other.changed &&
+          missing == other.missing &&
+          unchanged == other.unchanged;
 }

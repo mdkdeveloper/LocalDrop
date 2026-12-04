@@ -37,6 +37,25 @@ String formatAgo(int unixSeconds, {DateTime? now}) {
   return '${diff.inDays} days ago';
 }
 
+/// "Inbox", "Projects/2024".
+String destinationLabel(Destination d) => switch (d) {
+  InboxDestination() => 'Inbox',
+  ShareDestination(:final shareName, :final path) => [
+    shareName.isEmpty ? 'Shared folder' : shareName,
+    if (path.isNotEmpty) path,
+  ].join('/'),
+};
+
+/// "expires in 2 days", "expires in 5 h", "expires soon".
+String formatExpiry(int unixSeconds, {DateTime? now}) {
+  final left = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000)
+      .difference(now ?? DateTime.now());
+  if (left.inMinutes < 1) return 'expires soon';
+  if (left.inHours < 1) return 'expires in ${left.inMinutes} min';
+  if (left.inDays < 2) return 'expires in ${left.inHours} h';
+  return 'expires in ${left.inDays} days';
+}
+
 /// Queue labels from docs/transfers.md#queue-ui.
 String stateLabel(JobView j, {String? peerName}) => switch (j.state) {
   JobState.waiting when j.deferred => 'Waiting for ${peerName ?? 'device'}',

@@ -6,6 +6,7 @@ import '../state/app_state.dart';
 import '../theme/theme.dart';
 import 'format.dart';
 import 'job_details.dart';
+import 'send_ahead.dart';
 
 bool isWide(BuildContext context) =>
     MediaQuery.sizeOf(context).width >= LdSize.desktopBreakpoint;
@@ -21,16 +22,28 @@ Future<void> showDecision(BuildContext context, PendingDecision d) =>
         context,
         _ConflictBody(conflict),
       ),
+      SourceChangedDecision() => _present(
+        context,
+        _SourceChangedBody(d),
+        maxWidth: 520,
+      ),
     };
 
-Future<void> _present(BuildContext context, Widget body) {
+Future<void> _present(
+  BuildContext context,
+  Widget body, {
+  double maxWidth = 460,
+}) {
   if (isWide(context)) {
     return showDialog(
       context: context,
       builder: (_) => Dialog(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: Padding(padding: const EdgeInsets.all(28), child: body),
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(28),
+            child: body,
+          ),
         ),
       ),
     );
@@ -39,7 +52,7 @@ Future<void> _present(BuildContext context, Widget body) {
     context: context,
     isScrollControlled: true,
     builder: (_) => SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
         child: body,
       ),
@@ -231,6 +244,182 @@ class _ConflictBodyState extends State<_ConflictBody> {
   }
 }
 
+/// Queued files changed before the job started (`changed` / `d-changed`): send the
+/// current versions or skip the changed ones; *Later* keeps the job waiting.
+class _SourceChangedBody extends StatefulWidget {
+  const _SourceChangedBody(this.decision);
+  final SourceChangedDecision decision;
+
+  @override
+  State<_SourceChangedBody> createState() => _SourceChangedBodyState();
+}
+
+class _SourceChangedBodyState extends State<_SourceChangedBody> {
+  var choice = SourceChangedChoice.sendCurrent;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final d = widget.decision;
+    final ch = d.changes;
+    final job = s.jobs[d.id];
+    final peer = s.nameOf(job?.peer ?? '');
+    final online = s.devices[job?.peer]?.presence == Presence.online;
+    final t = Theme.of(context).textTheme;
+    final c = context.ld;
+    final wide = isWide(context);
+    void answer(SourceChangedChoice a) {
+      s.answerSourceChanged(d.id, a);
+      Navigator.of(context).pop();
+    }
+
+    final rows = [
+      for (final f in ch.changed)
+        (
+          f.path,
+          'Edited · ${formatBytes(f.sizeBefore)} → ${formatBytes(f.sizeNow)}',
+          Icons.edit_outlined,
+        ),
+      for (final p in ch.missing)
+        (p, 'Missing: deleted or moved', Icons.help_outline),
+    ];
+    final shown = rows.take(6).toList();
+    String name(String path) => path.split('/').last;
+    Widget option(SourceChangedChoice v, String title, String hint) => Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: v == choice ? c.accentSoft : c.bg,
+        borderRadius: BorderRadius.circular(12),
+        child: RadioListTile<SourceChangedChoice>(
+          key: Key('changed-${v.name}'),
+          value: v,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          title: Text(title, style: t.titleMedium),
+          subtitle: Text(hint, style: t.bodySmall),
+        ),
+      ),
+    );
+
+    final cancel = TextButton(
+      onPressed: () => answer(SourceChangedChoice.cancel),
+      style: TextButton.styleFrom(foregroundColor: c.mute),
+      child: const Text('Cancel job'),
+    );
+    final later = OutlinedButton(
+      onPressed: () => answer(SourceChangedChoice.later),
+      child: const Text('Later'),
+    );
+    final cont = FilledButton(
+      key: const Key('changed-continue'),
+      onPressed: () => answer(choice),
+      child: const Text('Continue'),
+    );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${ch.total} ${ch.total == 1 ? 'file' : 'files'} changed since you queued them',
+          style: t.titleLarge,
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '“${job?.name ?? 'This job'}” → $peer'
+          '${job == null ? '' : ', queued ${formatAgo(job.createdUnix).toLowerCase()}'}.'
+          '${online ? ' $peer is online now.' : ''}',
+          style: t.bodyMedium?.copyWith(color: c.mute),
+        ),
+        const SizedBox(height: 14),
+        Container(
+          decoration: BoxDecoration(
+            color: c.bg,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            children: [
+              for (final (i, (path, why, icon)) in shown.indexed) ...[
+                if (i > 0) const Divider(height: 1, indent: 52),
+                ListTile(
+                  dense: true,
+                  leading: Icon(icon, color: c.mute, size: 20),
+                  title: Text(name(path), style: t.titleSmall),
+                  subtitle: Text(why, style: t.bodySmall),
+                ),
+              ],
+              if (rows.length > shown.length)
+                Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Text(
+                    'and ${rows.length - shown.length} more',
+                    style: t.bodySmall,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        RadioGroup<SourceChangedChoice>(
+          groupValue: choice,
+          onChanged: (v) => setState(() => choice = v ?? choice),
+          child: Column(
+            children: [
+              option(
+                SourceChangedChoice.sendCurrent,
+                'Send the current versions',
+                _sendCurrentHint(ch),
+              ),
+              option(
+                SourceChangedChoice.skipChanged,
+                'Skip changed files',
+                'Send only the ${ch.unchanged} '
+                    '${ch.unchanged == 1 ? 'file' : 'files'} that didn’t change.',
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (wide)
+          Row(
+            children: [
+              cancel,
+              const Spacer(),
+              later,
+              const SizedBox(width: 10),
+              cont,
+            ],
+          )
+        else
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              cont,
+              const SizedBox(height: 8),
+              later,
+              const SizedBox(height: 4),
+              cancel,
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+String _sendCurrentHint(SourceChanges ch) {
+  final skipped = switch (ch.missing.length) {
+    0 => '',
+    1 => 'the missing one is skipped',
+    final n => 'the $n missing ones are skipped',
+  };
+  if (ch.changed.isEmpty) {
+    return '${skipped[0].toUpperCase()}${skipped.substring(1)}.';
+  }
+  return 'Changed files are sent as they are now'
+      '${skipped.isEmpty ? '' : '; $skipped'}.';
+}
+
 /// The job's ⋮ menu: a bottom sheet with name and progress on phone, a dialog list on
 /// desktop. Only actions that fit the state; destructive last, in red.
 Future<void> showJobMenu(
@@ -273,6 +462,41 @@ Future<void> showJobMenu(
               openJobDetails(context, job.id);
             },
           ),
+        if (job.state == JobState.sourceChanged)
+          ListTile(
+            title: Text(
+              'Review changed files',
+              style: TextStyle(color: c.ink, fontWeight: FontWeight.w500),
+            ),
+            onTap: () {
+              Navigator.of(ctx).pop();
+              s.reviewSourceChanges(job.id);
+            },
+          ),
+        if (job.editable) ...[
+          ListTile(
+            key: const Key('job-change-destination'),
+            title: Text(
+              'Change destination…',
+              style: TextStyle(color: c.ink, fontWeight: FontWeight.w500),
+            ),
+            onTap: () {
+              Navigator.of(ctx).pop();
+              showChangeDestination(context, job);
+            },
+          ),
+          ListTile(
+            key: const Key('job-expiry'),
+            title: Text(
+              job.expiresUnix == null ? 'Expire…' : 'Change expiry…',
+              style: TextStyle(color: c.ink, fontWeight: FontWeight.w500),
+            ),
+            onTap: () {
+              Navigator.of(ctx).pop();
+              showExpiry(context, job);
+            },
+          ),
+        ],
         for (final a in actions)
           ListTile(
             title: Text(

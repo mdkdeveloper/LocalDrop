@@ -154,6 +154,8 @@ pub struct JobDto {
     pub bytes_done: u64,
     pub state: JobStateDto,
     pub created_unix: u64,
+    /// Send ahead: dropped if it hasn't started by then (Unix seconds).
+    pub expires_unix: Option<u64>,
 }
 
 impl From<ln::JobView> for JobDto {
@@ -173,6 +175,7 @@ impl From<ln::JobView> for JobDto {
             bytes_done: j.bytes_done,
             state: job_state(j.state),
             created_unix: j.created_unix,
+            expires_unix: j.expires_unix,
         }
     }
 }
@@ -279,6 +282,57 @@ pub struct RemoteShareDto {
     pub id: String,
     pub name: String,
     pub perms: PermsDto,
+}
+
+fn remote_share(s: ln::ShareInfo) -> RemoteShareDto {
+    RemoteShareDto {
+        id: s.share_id.to_string(),
+        name: s.name,
+        perms: PermsDto {
+            browse: s.permissions.browse,
+            download: s.permissions.download,
+            upload: s.permissions.upload,
+            delete: delete_mode(s.permissions.delete),
+        },
+    }
+}
+
+/// A queued file that changed since it was queued.
+pub struct ChangedFileDto {
+    pub path: String,
+    pub size_before: u64,
+    pub size_now: u64,
+}
+
+/// What changed in a queued job's files (`changed` / `d-changed`).
+pub struct SourceChangesDto {
+    pub changed: Vec<ChangedFileDto>,
+    pub missing: Vec<String>,
+    pub unchanged: u32,
+}
+
+fn changed_files(v: Vec<ln::ChangedFile>) -> Vec<ChangedFileDto> {
+    v.into_iter()
+        .map(|f| ChangedFileDto {
+            path: f.path,
+            size_before: f.size_before,
+            size_now: f.size_now,
+        })
+        .collect()
+}
+
+/// The sender's answer to "files changed since you queued them".
+pub enum SourceChangedChoiceDto {
+    SendCurrent,
+    SkipChanged,
+    Cancel,
+    Later,
+}
+
+/// Files and total size of what is about to be queued.
+pub struct MeasureDto {
+    pub files: u32,
+    pub bytes: u64,
 }
 
 pub enum EntryKindDto {
@@ -486,6 +540,10 @@ pub enum EventKind {
     ConflictAsked,
     DecisionMade,
     LowSpace,
+    /// Queued files changed: `count` unchanged, `paths` missing, `changed` the rest.
+    SourceChanged,
+    /// A job's destination or expiry changed: replace the row with `job`.
+    JobUpdated,
     Error,
     /// A newer event this app version doesn't know; ignore it.
     Other,
@@ -514,8 +572,11 @@ pub struct EventDto {
     pub destination: Option<DestinationDto>,
     /// ConflictAsked: the modes that may be chosen.
     pub modes: Vec<ConflictModeDto>,
-    /// ConflictAsked: the first files `Mirror` would remove (their count is in `a`).
+    /// ConflictAsked: the first files `Mirror` would remove (their count is in `a`);
+    /// SourceChanged: the missing files.
     pub paths: Vec<String>,
+    /// SourceChanged: the changed files.
+    pub changed: Vec<ChangedFileDto>,
 }
 
 impl EventDto {
@@ -535,6 +596,7 @@ impl EventDto {
             destination: None,
             modes: Vec::new(),
             paths: Vec::new(),
+            changed: Vec::new(),
         }
     }
 }
@@ -638,6 +700,23 @@ fn event(e: NodeEvent) -> EventDto {
             a: free,
             b: needed,
             ..EventDto::new(K::LowSpace)
+        },
+        NodeEvent::SourceChanged {
+            id,
+            changed,
+            missing,
+            unchanged,
+        } => EventDto {
+            id: id.to_string(),
+            count: unchanged,
+            paths: missing,
+            changed: changed_files(changed),
+            ..EventDto::new(K::SourceChanged)
+        },
+        NodeEvent::JobUpdated { job } => EventDto {
+            id: job.id.to_string(),
+            job: Some(job.into()),
+            ..EventDto::new(K::JobUpdated)
         },
         NodeEvent::Error { message } => EventDto {
             text: message,
@@ -1142,16 +1221,7 @@ impl LdNode {
                 .remote_shares(peer)
                 .await?
                 .into_iter()
-                .map(|s| RemoteShareDto {
-                    id: s.share_id.to_string(),
-                    name: s.name,
-                    perms: PermsDto {
-                        browse: s.permissions.browse,
-                        download: s.permissions.download,
-                        upload: s.permissions.upload,
-                        delete: delete_mode(s.permissions.delete),
-                    },
-                })
+                .map(remote_share)
                 .collect())
         })
         .await
@@ -1443,6 +1513,85 @@ impl LdNode {
             ConflictModeDto::Mirror => ln::ConflictMode::Mirror,
         });
         Ok(self.node.answer_conflict(job_id(&id)?, mode)?)
+    }
+
+    // -- send ahead (M5) --
+
+    /// A device's shares as of its last connection: where an upload queued while it is
+    /// offline may go (those with `upload`).
+    #[frb(sync)]
+    pub fn cached_shares(&self, device: String) -> Result<Vec<RemoteShareDto>> {
+        Ok(self
+            .node
+            .cached_shares(device_id(&device)?)
+            .into_iter()
+            .map(remote_share)
+            .collect())
+    }
+
+    /// Whether queued files are copied into the app cache (mobile): then ask before
+    /// copying a lot.
+    #[frb(sync)]
+    pub fn copies_to_outbox(&self) -> bool {
+        self.node.copies_to_outbox()
+    }
+
+    /// Files and total size of files and folders (metadata only).
+    pub async fn measure_sources(&self, paths: Vec<String>) -> Result<MeasureDto> {
+        let node = Arc::clone(&self.node);
+        tokio::task::spawn_blocking(move || {
+            node.measure_sources(paths.into_iter().map(Into::into).collect())
+                .map(|(files, bytes)| MeasureDto { files, bytes })
+                .map_err(|e| anyhow!("{e}"))
+        })
+        .await
+        .context("measure task failed")?
+    }
+
+    /// What changed in a queued job's files, checked now.
+    #[frb(sync)]
+    pub fn source_changes(&self, id: String) -> Result<SourceChangesDto> {
+        let c = self.node.source_changes(job_id(&id)?)?;
+        Ok(SourceChangesDto {
+            changed: changed_files(c.changed),
+            missing: c.missing,
+            unchanged: c.unchanged,
+        })
+    }
+
+    #[frb(sync)]
+    pub fn answer_source_changed(&self, id: String, choice: SourceChangedChoiceDto) -> Result<()> {
+        let c = match choice {
+            SourceChangedChoiceDto::SendCurrent => ln::SourceChangedChoice::SendCurrent,
+            SourceChangedChoiceDto::SkipChanged => ln::SourceChangedChoice::SkipChanged,
+            SourceChangedChoiceDto::Cancel => ln::SourceChangedChoice::Cancel,
+            SourceChangedChoiceDto::Later => ln::SourceChangedChoice::Later,
+        };
+        Ok(self.node.answer_source_changed(job_id(&id)?, c)?)
+    }
+
+    /// *Change destination* of a waiting job: `share` None = the inbox.
+    #[frb(sync)]
+    pub fn change_destination(
+        &self,
+        id: String,
+        share: Option<String>,
+        path: String,
+    ) -> Result<()> {
+        let dest = match share {
+            None => Destination::Inbox,
+            Some(s) => Destination::Share {
+                share_id: share_id(&s)?,
+                path,
+            },
+        };
+        Ok(self.node.change_destination(job_id(&id)?, dest)?)
+    }
+
+    /// Drops the job if it hasn't started by `expires_unix`; `None` = never.
+    #[frb(sync)]
+    pub fn set_job_expiry(&self, id: String, expires_unix: Option<u64>) -> Result<()> {
+        Ok(self.node.set_job_expiry(job_id(&id)?, expires_unix)?)
     }
 
     /// Accept / decline an incoming job; `always` accepts this device without asking.
