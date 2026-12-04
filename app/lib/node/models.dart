@@ -269,6 +269,7 @@ class JobView {
     this.speedBps = 0,
     this.state = JobState.waiting,
     required this.createdUnix,
+    this.expiresUnix,
   });
 
   final String id;
@@ -283,6 +284,17 @@ class JobView {
   final int speedBps;
   final JobState state;
   final int createdUnix;
+
+  /// Send ahead: dropped if it hasn't started by then (Unix seconds).
+  final int? expiresUnix;
+
+  /// Waiting for an offline device, not started: destination and expiry can change.
+  bool get editable =>
+      direction == Direction.outgoing &&
+      bytesDone == 0 &&
+      (state == JobState.waiting ||
+          state == JobState.paused ||
+          state == JobState.sourceChanged);
 
   double get fraction =>
       bytesTotal == 0 ? 0 : (bytesDone / bytesTotal).clamp(0, 1);
@@ -300,8 +312,51 @@ class JobView {
     speedBps: speedBps ?? this.speedBps,
     state: state ?? this.state,
     createdUnix: createdUnix,
+    expiresUnix: expiresUnix,
+  );
+
+  /// The row from `JobUpdated`, keeping the speed shown now.
+  JobView updatedFrom(JobView j) => JobView(
+    id: j.id,
+    peer: j.peer,
+    direction: j.direction,
+    name: j.name,
+    destination: j.destination,
+    deferred: j.deferred,
+    filesTotal: j.filesTotal,
+    bytesTotal: j.bytesTotal,
+    bytesDone: j.bytesDone,
+    speedBps: speedBps,
+    state: j.state,
+    createdUnix: j.createdUnix,
+    expiresUnix: j.expiresUnix,
   );
 }
+
+/// A queued file that changed since it was queued.
+class ChangedFile {
+  const ChangedFile(this.path, this.sizeBefore, this.sizeNow);
+  final String path;
+  final int sizeBefore;
+  final int sizeNow;
+}
+
+/// What changed in a queued job's files (`changed` / `d-changed`).
+class SourceChanges {
+  const SourceChanges({
+    this.changed = const [],
+    this.missing = const [],
+    this.unchanged = 0,
+  });
+  final List<ChangedFile> changed;
+  final List<String> missing;
+  final int unchanged;
+
+  int get total => changed.length + missing.length;
+}
+
+/// The answer to "files changed since you queued them".
+enum SourceChangedChoice { sendCurrent, skipChanged, cancel, later }
 
 /// `NodeEvent` in localdrop-node. Unknown future variants must be ignored.
 sealed class NodeEvent {
@@ -359,6 +414,19 @@ class JobProgress extends NodeEvent {
   final int bytesDone;
   final int bytesTotal;
   final int speedBps;
+}
+
+/// A job's destination or expiry changed; replace the row.
+class JobUpdated extends NodeEvent {
+  const JobUpdated(this.job);
+  final JobView job;
+}
+
+/// Files of a queued job changed before it started; the sender decides.
+class SourceChanged extends NodeEvent {
+  const SourceChanged(this.id, this.changes);
+  final String id;
+  final SourceChanges changes;
 }
 
 class JobRemoved extends NodeEvent {

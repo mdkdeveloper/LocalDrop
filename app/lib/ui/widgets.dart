@@ -249,15 +249,19 @@ class JobTile extends StatelessWidget {
     final sub = [
       if (job.filesTotal > 1) '${job.filesTotal} files',
       formatBytes(job.bytesTotal),
-      job.destination is InboxDestination
-          ? '→ Inbox'
-          : '→ ${(job.destination as ShareDestination).shareName}',
+      '→ ${destinationLabel(job.destination)}',
     ].join(' · ');
     final meta = running
         ? '${formatBytes(job.bytesDone)} of ${formatBytes(job.bytesTotal)} · '
               '${formatSpeed(job.speedBps)} · ${formatEta(job.bytesTotal - job.bytesDone, job.speedBps)}'
-        : stateLabel(job, peerName: peer);
+        : [
+            stateLabel(job, peerName: peer),
+            if (job.expiresUnix != null && job.state.isActive)
+              formatExpiry(job.expiresUnix!),
+          ].join(' · ');
     final decision = s.decisions.where((d) => d.jobId == job.id).firstOrNull;
+    // Answered *Later*: the question comes back from here.
+    final review = decision == null && job.state == JobState.sourceChanged;
 
     return InkWell(
       onTap: () => openJobDetails(context, job.id),
@@ -312,6 +316,18 @@ class JobTile extends StatelessWidget {
                       ),
                     ),
                     child: const Text('Resolve'),
+                  )
+                else if (review)
+                  FilledButton(
+                    key: Key('review-${job.id}'),
+                    onPressed: () => s.reviewSourceChanges(job.id),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                    ),
+                    child: const Text('Review'),
                   )
                 else
                   IconButton(

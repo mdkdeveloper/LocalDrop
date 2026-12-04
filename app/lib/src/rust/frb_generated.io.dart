@@ -98,6 +98,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_box_autoadd_u_16(dynamic raw);
 
   @protected
+  BigInt dco_decode_box_autoadd_u_64(dynamic raw);
+
+  @protected
+  ChangedFileDto dco_decode_changed_file_dto(dynamic raw);
+
+  @protected
   ConflictModeDto dco_decode_conflict_mode_dto(dynamic raw);
 
   @protected
@@ -164,6 +170,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BackupSetDto> dco_decode_list_backup_set_dto(dynamic raw);
 
   @protected
+  List<ChangedFileDto> dco_decode_list_changed_file_dto(dynamic raw);
+
+  @protected
   List<ConflictModeDto> dco_decode_list_conflict_mode_dto(dynamic raw);
 
   @protected
@@ -195,6 +204,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ShareDto> dco_decode_list_share_dto(dynamic raw);
+
+  @protected
+  MeasureDto dco_decode_measure_dto(dynamic raw);
 
   @protected
   NetworkDto dco_decode_network_dto(dynamic raw);
@@ -236,6 +248,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? dco_decode_opt_box_autoadd_u_16(dynamic raw);
 
   @protected
+  BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+  @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
 
   @protected
@@ -267,6 +282,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ShareDto dco_decode_share_dto(dynamic raw);
+
+  @protected
+  SourceChangedChoiceDto dco_decode_source_changed_choice_dto(dynamic raw);
+
+  @protected
+  SourceChangesDto dco_decode_source_changes_dto(dynamic raw);
 
   @protected
   int dco_decode_u_16(dynamic raw);
@@ -377,6 +398,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_box_autoadd_u_16(SseDeserializer deserializer);
 
   @protected
+  BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  ChangedFileDto sse_decode_changed_file_dto(SseDeserializer deserializer);
+
+  @protected
   ConflictModeDto sse_decode_conflict_mode_dto(SseDeserializer deserializer);
 
   @protected
@@ -447,6 +474,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ChangedFileDto> sse_decode_list_changed_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ConflictModeDto> sse_decode_list_conflict_mode_dto(
     SseDeserializer deserializer,
   );
@@ -486,6 +518,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ShareDto> sse_decode_list_share_dto(SseDeserializer deserializer);
+
+  @protected
+  MeasureDto sse_decode_measure_dto(SseDeserializer deserializer);
 
   @protected
   NetworkDto sse_decode_network_dto(SseDeserializer deserializer);
@@ -539,6 +574,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? sse_decode_opt_box_autoadd_u_16(SseDeserializer deserializer);
 
   @protected
+  BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
@@ -570,6 +608,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ShareDto sse_decode_share_dto(SseDeserializer deserializer);
+
+  @protected
+  SourceChangedChoiceDto sse_decode_source_changed_choice_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SourceChangesDto sse_decode_source_changes_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_16(SseDeserializer deserializer);
@@ -698,6 +744,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_u_16(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_changed_file_dto(
+    ChangedFileDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_conflict_mode_dto(
     ConflictModeDto self,
     SseSerializer serializer,
@@ -776,6 +831,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_changed_file_dto(
+    List<ChangedFileDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_conflict_mode_dto(
     List<ConflictModeDto> self,
     SseSerializer serializer,
@@ -831,6 +892,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_share_dto(List<ShareDto> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_measure_dto(MeasureDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_network_dto(NetworkDto self, SseSerializer serializer);
@@ -899,6 +963,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_u_16(int? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_list_prim_u_8_strict(
     Uint8List? self,
     SseSerializer serializer,
@@ -939,6 +1006,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_share_dto(ShareDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_source_changed_choice_dto(
+    SourceChangedChoiceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_source_changes_dto(
+    SourceChangesDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_u_16(int self, SseSerializer serializer);

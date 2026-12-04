@@ -6,16 +6,32 @@ import '../node/models.dart';
 import '../theme/theme.dart';
 import 'format.dart';
 import 'remote_browser.dart';
+import 'send_ahead.dart';
 import 'widgets.dart';
 
 /// One device: what's queued for it and (from M4) its shared folders
 /// (wireframes `d-remote`, `d-offline`, `files-offline`).
-class DeviceScreen extends StatelessWidget {
+class DeviceScreen extends StatefulWidget {
   const DeviceScreen(this.id, {super.key});
   final String id;
 
   @override
+  State<DeviceScreen> createState() => _DeviceScreenState();
+}
+
+class _DeviceScreenState extends State<DeviceScreen> {
+  /// Where files queued from here go while the device is offline.
+  QueueTarget target = inboxTarget;
+
+  @override
+  void didUpdateWidget(DeviceScreen old) {
+    super.didUpdateWidget(old);
+    if (old.id != widget.id) target = inboxTarget;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final id = widget.id;
     final s = AppScope.of(context);
     final d = s.devices[id];
     if (d == null) return const SizedBox.shrink();
@@ -48,7 +64,11 @@ class DeviceScreen extends StatelessWidget {
                 ],
               ),
             ),
-            SendButton(device: id, online: online),
+            SendButton(
+              device: id,
+              online: online,
+              target: online ? inboxTarget : target,
+            ),
           ],
         ),
         if (!online) ...[
@@ -64,29 +84,60 @@ class DeviceScreen extends StatelessWidget {
                 Icon(Icons.schedule, color: c.accent),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Text(
-                    'Files you send now wait here and go out automatically when ${d.name} is back '
-                    'on a trusted network with LocalDrop running.',
-                    style: t.bodyMedium,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        "${d.name} is offline, so its folders aren't available.",
+                        style: t.titleSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Files you queue here are sent automatically when ${d.name} and this '
+                        'device are on the same network. Destination: Inbox, or a shared '
+                        'folder you could upload to last time.',
+                        style: t.bodyMedium,
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
           ),
-        ],
-        const SectionLabel('Queued for this device'),
-        if (queued.isEmpty)
-          Text('Nothing queued.', style: t.bodySmall)
-        else
-          GroupCard(children: [for (final j in queued) JobTile(j)]),
-        const SectionLabel('Shared folders'),
-        if (online)
-          RemoteSharesSection(id)
-        else
-          Text(
-            'Its shared folders show up while it is online.',
-            style: t.bodySmall,
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: QueueTargetPicker(
+              device: id,
+              value: target,
+              onChanged: (v) => setState(() => target = v),
+            ),
           ),
+          SectionLabel('Waiting to send · ${queued.length}'),
+          OfflineQueue(device: id, jobs: queued),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Icon(Icons.info_outline, size: 18, color: c.mute),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Keep LocalDrop open (or allow background activity) so the queue can '
+                  'start when ${d.name} appears.',
+                  style: t.bodySmall,
+                ),
+              ),
+            ],
+          ),
+        ] else ...[
+          const SectionLabel('Queued for this device'),
+          if (queued.isEmpty)
+            Text('Nothing queued.', style: t.bodySmall)
+          else
+            GroupCard(children: [for (final j in queued) JobTile(j)]),
+          const SectionLabel('Shared folders'),
+          RemoteSharesSection(id),
+        ],
       ],
     );
   }
@@ -95,9 +146,47 @@ class DeviceScreen extends StatelessWidget {
 /// *Send files…* / *Send folder…* (`send` / `d-send`): picks with the system dialog and
 /// sends to the device's inbox, or queues for it while it is offline.
 class SendButton extends StatelessWidget {
-  const SendButton({super.key, required this.device, required this.online});
+  const SendButton({
+    super.key,
+    required this.device,
+    required this.online,
+    this.target = inboxTarget,
+  });
   final String device;
   final bool online;
+
+  /// Inbox, or a share of the device (queued uploads while it is offline).
+  final QueueTarget target;
+
+  /// On mobile, queued files are copied into the app cache first: show the size and
+  /// ask (`docs/deferred-send.md#copies-on-mobile`).
+  Future<bool> _confirmCopy(BuildContext context, List<String> paths) async {
+    final s = AppScope.of(context);
+    if (online || !await s.node.copiesToOutbox()) return true;
+    final (files, bytes) = await s.node.measureSources(paths);
+    if (!context.mounted) return false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Copy ${formatBytes(bytes)} to send later?'),
+        content: Text(
+          '$files ${files == 1 ? 'file is' : 'files are'} copied into LocalDrop until '
+          '${s.nameOf(device)} is back, then deleted. Make sure there is room for them.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Copy and queue'),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
 
   Future<void> _pick(BuildContext context, {required bool folder}) async {
     final s = AppScope.of(context);
@@ -116,8 +205,14 @@ class SendButton extends StatelessWidget {
       );
       return;
     }
-    if (paths.isEmpty) return;
-    await s.send(device, paths);
+    if (paths.isEmpty || !context.mounted) return;
+    if (!await _confirmCopy(context, paths)) return;
+    final share = target.share;
+    if (share == null) {
+      await s.send(device, paths);
+    } else {
+      await s.sendToShare(device, share, target.path, paths);
+    }
   }
 
   @override

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'models.dart';
 import 'node_client.dart';
@@ -311,7 +312,14 @@ class FakeNode implements NodeClient {
   var _sent = 0;
 
   @override
-  Future<String> send(String device, List<String> paths) async {
+  Future<String> send(String device, List<String> paths) =>
+      _send(device, paths, const InboxDestination());
+
+  Future<String> _send(
+    String device,
+    List<String> paths,
+    Destination destination,
+  ) async {
     if (paths.isEmpty) throw StateError('nothing to send');
     final names = [
       for (final p in paths)
@@ -330,6 +338,7 @@ class FakeNode implements NodeClient {
       names.length * 24000000,
       JobState.waiting,
       deferred: !online,
+      destination: destination,
     );
     _emit(JobAdded(job));
     if (_canRun(job)) _setState(id, JobState.inProgress);
@@ -766,7 +775,150 @@ class FakeNode implements NodeClient {
     String share,
     String path,
     List<String> paths,
-  ) => send(device, paths);
+  ) => _send(
+    device,
+    paths,
+    ShareDestination(share, _shareName(device, share), path),
+  );
+
+  // -- send ahead (M5) --
+
+  /// What the offline desktop shared at its last connection.
+  static const _desktopShares = [
+    RemoteShare(
+      'd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1',
+      'Projects',
+      Perms(
+        browse: true,
+        download: true,
+        upload: true,
+        delete: DeleteMode.trash,
+      ),
+    ),
+    RemoteShare(
+      'd2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2',
+      'Music',
+      Perms(browse: true, download: true),
+    ),
+  ];
+
+  String _shareName(String device, String share) =>
+      (device == FakeIds.desktop ? _desktopShares : const <RemoteShare>[])
+          .where((s) => s.id == share)
+          .firstOrNull
+          ?.name ??
+      _remoteShares[share]?.$1 ??
+      'Shared folder';
+
+  @override
+  Future<List<RemoteShare>> cachedShares(String device) async {
+    if (device == FakeIds.desktop) return _desktopShares;
+    if (device == FakeIds.laptop) return remoteShares(device);
+    return [];
+  }
+
+  @override
+  Future<bool> copiesToOutbox() async => false;
+
+  @override
+  Future<(int, int)> measureSources(List<String> paths) async =>
+      (paths.length * 3, paths.length * 24000000);
+
+  @override
+  Future<SourceChanges> sourceChanges(String id) async {
+    final j = _jobs[id];
+    if (j == null) throw StateError('no such job');
+    return SourceChanges(
+      changed: [
+        ChangedFile('${j.name}/IMG_0204.jpg', 4100000, 4600000),
+        ChangedFile('${j.name}/IMG_0207.jpg', 3200000, 3300000),
+      ],
+      missing: ['${j.name}/IMG_0211.jpg'],
+      unchanged: max(0, j.filesTotal - 3),
+    );
+  }
+
+  /// Demo and tests: [id]'s files changed before it started, as the real node
+  /// reports when the device comes back.
+  Future<void> simulateSourceChanged(String id) async {
+    _setState(id, JobState.sourceChanged);
+    _emit(SourceChanged(id, await sourceChanges(id)));
+  }
+
+  @override
+  Future<void> answerSourceChanged(
+    String id,
+    SourceChangedChoice choice,
+  ) async {
+    final j = _jobs[id];
+    if (j == null || j.state != JobState.sourceChanged) {
+      throw StateError('not possible in the current state');
+    }
+    switch (choice) {
+      case SourceChangedChoice.later:
+        break;
+      case SourceChangedChoice.cancel:
+        _setState(id, JobState.cancelled);
+      case SourceChangedChoice.sendCurrent || SourceChangedChoice.skipChanged:
+        _setState(id, _canRun(j) ? JobState.inProgress : JobState.waiting);
+    }
+  }
+
+  @override
+  Future<void> changeDestination(
+    String id, {
+    String? share,
+    String path = '',
+  }) async {
+    final j = _jobs[id];
+    if (j == null || !j.editable) {
+      throw StateError('not possible in the current state');
+    }
+    if (share != null &&
+        !(await cachedShares(j.peer))
+            .any((s) => s.id == share && s.perms.upload)) {
+      throw StateError("the other device doesn't allow this");
+    }
+    _update(
+      j,
+      destination: share == null
+          ? const InboxDestination()
+          : ShareDestination(share, _shareName(j.peer, share), path),
+    );
+  }
+
+  @override
+  Future<void> setJobExpiry(String id, int? expiresUnix) async {
+    final j = _jobs[id];
+    if (j == null || !j.editable) {
+      throw StateError('not possible in the current state');
+    }
+    _update(j, expiresUnix: expiresUnix, clearExpiry: expiresUnix == null);
+  }
+
+  void _update(
+    JobView j, {
+    Destination? destination,
+    int? expiresUnix,
+    bool clearExpiry = false,
+  }) => _emit(
+    JobUpdated(
+      JobView(
+        id: j.id,
+        peer: j.peer,
+        direction: j.direction,
+        name: j.name,
+        destination: destination ?? j.destination,
+        deferred: j.deferred,
+        filesTotal: j.filesTotal,
+        bytesTotal: j.bytesTotal,
+        bytesDone: j.bytesDone,
+        state: j.state,
+        createdUnix: j.createdUnix,
+        expiresUnix: clearExpiry ? null : expiresUnix ?? j.expiresUnix,
+      ),
+    ),
+  );
 
   @override
   Future<List<BackupSet>> backups({String? share}) async => [
@@ -865,6 +1017,7 @@ class FakeNode implements NodeClient {
 
   void _emit(NodeEvent e) {
     if (e is JobAdded) _jobs[e.job.id] = e.job;
+    if (e is JobUpdated) _jobs[e.job.id] = e.job;
     // Presence, so that a reload of the device list keeps who is online.
     if (e is PeerOnline) {
       _devices[e.device] =
@@ -933,11 +1086,13 @@ class FakeNode implements NodeClient {
     int bytes,
     JobState state, {
     bool deferred = false,
+    Destination destination = const InboxDestination(),
   }) => JobView(
     id: id,
     peer: peer,
     direction: dir,
     name: name,
+    destination: destination,
     deferred: deferred,
     filesTotal: files,
     bytesTotal: bytes,

@@ -492,6 +492,64 @@ class RustNode implements NodeClient {
         _n.sendToShare(device: device, share: share, path: path, paths: paths),
   );
 
+  // -- send ahead (M5) --
+
+  @override
+  Future<List<RemoteShare>> cachedShares(String device) async =>
+      _sync(() => _n.cachedShares(device: device))
+          .map((s) => RemoteShare(s.id, s.name, _perms(s.perms)))
+          .toList();
+
+  @override
+  Future<bool> copiesToOutbox() async => _n.copiesToOutbox();
+
+  @override
+  Future<(int, int)> measureSources(List<String> paths) => _guard(() async {
+    final m = await _n.measureSources(paths: paths);
+    return (m.files, m.bytes.toInt());
+  });
+
+  @override
+  Future<SourceChanges> sourceChanges(String id) async {
+    final c = _sync(() => _n.sourceChanges(id: id));
+    return SourceChanges(
+      changed: _changed(c.changed),
+      missing: c.missing,
+      unchanged: c.unchanged,
+    );
+  }
+
+  @override
+  Future<void> answerSourceChanged(
+    String id,
+    SourceChangedChoice choice,
+  ) async => _sync(
+    () => _n.answerSourceChanged(
+      id: id,
+      choice: rs.SourceChangedChoiceDto.values.byName(choice.name),
+    ),
+  );
+
+  @override
+  Future<void> changeDestination(
+    String id, {
+    String? share,
+    String path = '',
+  }) async =>
+      _sync(() => _n.changeDestination(id: id, share: share, path: path));
+
+  @override
+  Future<void> setJobExpiry(String id, int? expiresUnix) async => _sync(
+    () => _n.setJobExpiry(
+      id: id,
+      expiresUnix: expiresUnix == null ? null : BigInt.from(expiresUnix),
+    ),
+  );
+
+  static List<ChangedFile> _changed(List<rs.ChangedFileDto> v) => v
+      .map((f) => ChangedFile(f.path, f.sizeBefore.toInt(), f.sizeNow.toInt()))
+      .toList();
+
   // -- backups (M4c) --
 
   @override
@@ -587,6 +645,7 @@ class RustNode implements NodeClient {
     bytesDone: j.bytesDone.toInt(),
     state: _state(j.state),
     createdUnix: j.createdUnix.toInt(),
+    expiresUnix: j.expiresUnix?.toInt(),
   );
 
   static NetworkView _network(rs.NetworkDto n) => NetworkView(
@@ -620,6 +679,15 @@ class RustNode implements NodeClient {
       e.c.toInt(),
     ),
     rs.EventKind.jobRemoved => JobRemoved(e.id),
+    rs.EventKind.jobUpdated => e.job == null ? null : JobUpdated(_job(e.job!)),
+    rs.EventKind.sourceChanged => SourceChanged(
+      e.id,
+      SourceChanges(
+        changed: _changed(e.changed),
+        missing: e.paths,
+        unchanged: e.count,
+      ),
+    ),
     rs.EventKind.incomingRequest => IncomingRequest(
       e.id,
       e.from,

@@ -29,6 +29,8 @@ flutter_rust_bridge_codegen generate   # in app/; writes lib/src/rust and rust/s
 cargo fmt                              # the generated Rust must pass `cargo fmt --check` in CI
 ```
 
+`flutter_rust_bridge_codegen` needs `flutter` on `PATH`.
+
 Requires Flutter 3.50+ (Material comes from the `material_ui` package).
 
 ## Layout
