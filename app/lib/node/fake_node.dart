@@ -487,6 +487,327 @@ class FakeNode implements NodeClient {
   /// Port shown as "Auto" in *Connect by address*.
   static const defaultPort = 47474;
 
+  // -- shares, remote browsing, backups (M4) --
+
+  final _shares = <OwnShare>[];
+  var _defaults = const ShareDefaults();
+  var _nextShare = 0;
+
+  /// The laptop's shares: id → (name, permissions).
+  static const _remoteShares = {
+    'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1': (
+      'Photos',
+      Perms(upload: true, delete: DeleteMode.trash),
+    ),
+    'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2': ('Projects', Perms()),
+  };
+
+  /// `share/path` → entries of that folder.
+  final _remoteTree = <String, List<RemoteEntry>>{
+    'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1/': [
+      const RemoteEntry(name: '2023', kind: EntryKind.dir),
+      const RemoteEntry(name: '2024', kind: EntryKind.dir),
+      const RemoteEntry(name: 'cover.jpg', kind: EntryKind.file, size: 412000),
+    ],
+    'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1/2024': [
+      const RemoteEntry(name: 'Italy', kind: EntryKind.dir),
+      const RemoteEntry(
+        name: 'IMG_0001.jpg',
+        kind: EntryKind.file,
+        size: 4100000,
+      ),
+      const RemoteEntry(
+        name: 'IMG_0002.jpg',
+        kind: EntryKind.file,
+        size: 3800000,
+      ),
+      const RemoteEntry(
+        name: 'VID_0003.mp4',
+        kind: EntryKind.file,
+        size: 812000000,
+      ),
+    ],
+    'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1/2024/Italy': [
+      const RemoteEntry(name: 'pisa.jpg', kind: EntryKind.file, size: 2900000),
+    ],
+    'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1/2023': [],
+    'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2/': [
+      const RemoteEntry(name: 'plan.md', kind: EntryKind.file, size: 12000),
+    ],
+  };
+
+  final _backupSets = <BackupSet>[
+    const BackupSet(
+      shareId: 'c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1',
+      shareName: 'Camera',
+      name: '2026-11-30_14-02-00_job1',
+      createdUnix: _created + 86400,
+      from: 'Work laptop',
+      files: 3,
+      bytes: 69100000,
+    ),
+    const BackupSet(
+      shareId: 'c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1',
+      shareName: 'Camera',
+      name: '2026-11-20_09-12-00_job2',
+      createdUnix: _created,
+      from: 'Pixel 8',
+      files: 1,
+      bytes: 4200000,
+    ),
+  ];
+
+  void _needOnline(String device) {
+    if (_devices[device]?.presence != Presence.online) {
+      throw StateError('connection failed: the device is not connected');
+    }
+  }
+
+  @override
+  Future<List<OwnShare>> shares() async => List.of(_shares);
+
+  Perms _effective(ShareOverrides o) => Perms(
+    browse: o.browse ?? _defaults.perms.browse,
+    download: o.download ?? _defaults.perms.download,
+    upload: o.upload ?? _defaults.perms.upload,
+    delete: o.delete ?? _defaults.perms.delete,
+  );
+
+  @override
+  Future<String> addShare(
+    String name,
+    String root,
+    List<String> devices,
+    ShareOverrides overrides,
+  ) async {
+    if (name.trim().isEmpty) throw StateError('give the folder a name');
+    final id = (++_nextShare).toRadixString(16).padLeft(32, 'd');
+    _shares.add(
+      OwnShare(
+        id: id,
+        name: name.trim(),
+        root: root,
+        devices: devices,
+        overrides: overrides,
+        effective: _effective(overrides),
+      ),
+    );
+    return id;
+  }
+
+  @override
+  Future<void> updateShare(
+    String id,
+    String name,
+    List<String> devices,
+    ShareOverrides overrides,
+  ) async {
+    final i = _shares.indexWhere((s) => s.id == id);
+    if (i < 0) throw StateError('no such folder');
+    _shares[i] = OwnShare(
+      id: id,
+      name: name,
+      root: _shares[i].root,
+      devices: devices,
+      overrides: overrides,
+      effective: _effective(overrides),
+    );
+  }
+
+  @override
+  Future<void> removeShare(String id) async =>
+      _shares.removeWhere((s) => s.id == id);
+
+  @override
+  Future<ShareDefaults> shareDefaults() async => _defaults;
+
+  @override
+  Future<void> setShareDefaults(ShareDefaults defaults) async {
+    _defaults = defaults;
+    for (var i = 0; i < _shares.length; i++) {
+      final s = _shares[i];
+      _shares[i] = OwnShare(
+        id: s.id,
+        name: s.name,
+        root: s.root,
+        devices: s.devices,
+        overrides: s.overrides,
+        effective: _effective(s.overrides),
+      );
+    }
+  }
+
+  @override
+  Future<List<RemoteShare>> remoteShares(String device) async {
+    _needOnline(device);
+    if (device != FakeIds.laptop) return [];
+    return [
+      for (final MapEntry(key: id, value: (name, p)) in _remoteShares.entries)
+        RemoteShare(id, name, p),
+    ];
+  }
+
+  @override
+  Future<EntryPage> listDir(
+    String device,
+    String share,
+    String path, {
+    List<int>? cursor,
+  }) async {
+    _needOnline(device);
+    final entries = _remoteTree['$share/$path'];
+    if (entries == null) throw StateError('not found');
+    return EntryPage([
+      for (final e in entries)
+        RemoteEntry(
+          name: e.name,
+          kind: e.kind,
+          size: e.size,
+          mtimeMs: e.mtimeMs,
+          shareId: share,
+          path: path.isEmpty ? e.name : '$path/${e.name}',
+        ),
+    ], null);
+  }
+
+  @override
+  Future<EntryPage> search(
+    String device,
+    String query, {
+    List<int>? cursor,
+  }) async {
+    _needOnline(device);
+    final q = query.trim().toLowerCase();
+    final hits = <RemoteEntry>[];
+    if (q.isEmpty) return const EntryPage([], null);
+    for (final MapEntry(key: key, value: entries) in _remoteTree.entries) {
+      final slash = key.indexOf('/');
+      final share = key.substring(0, slash);
+      final dir = key.substring(slash + 1);
+      for (final e in entries.where((e) => e.name.toLowerCase().contains(q))) {
+        hits.add(
+          RemoteEntry(
+            name: e.name,
+            kind: e.kind,
+            size: e.size,
+            shareId: share,
+            path: dir.isEmpty ? e.name : '$dir/${e.name}',
+          ),
+        );
+      }
+    }
+    return EntryPage(hits, null);
+  }
+
+  @override
+  Future<String> download(
+    String device,
+    String share,
+    List<String> paths,
+    String to,
+  ) async {
+    _needOnline(device);
+    final id = (++_sent).toRadixString(16).padLeft(32, 'a');
+    final job = _job(
+      id,
+      device,
+      Direction.incoming,
+      paths.length == 1
+          ? paths.first.split('/').last
+          : '${paths.first.split('/').last} and ${paths.length - 1} more',
+      paths.length,
+      paths.length * 3000000,
+      JobState.inProgress,
+    );
+    _emit(JobAdded(job));
+    return id;
+  }
+
+  @override
+  Future<Map<String, String?>> deleteRemote(
+    String device,
+    String share,
+    List<String> paths,
+  ) async {
+    _needOnline(device);
+    final (_, p) = _remoteShares[share]!;
+    final out = <String, String?>{};
+    for (final path in paths) {
+      if (p.delete == DeleteMode.deny) {
+        out[path] = 'not allowed';
+        continue;
+      }
+      final cut = path.lastIndexOf('/');
+      final dir = cut < 0 ? '' : path.substring(0, cut);
+      final name = path.substring(cut + 1);
+      _remoteTree['$share/$dir']?.removeWhere((e) => e.name == name);
+      out[path] = null;
+    }
+    return out;
+  }
+
+  @override
+  Future<void> makeDir(String device, String share, String path) async {
+    _needOnline(device);
+    final (_, p) = _remoteShares[share]!;
+    if (!p.upload) throw StateError("the other device doesn't allow this");
+    final cut = path.lastIndexOf('/');
+    final dir = cut < 0 ? '' : path.substring(0, cut);
+    _remoteTree['$share/$dir']?.insert(
+      0,
+      RemoteEntry(name: path.substring(cut + 1), kind: EntryKind.dir),
+    );
+    _remoteTree['$share/$path'] = [];
+  }
+
+  @override
+  Future<String> sendToShare(
+    String device,
+    String share,
+    String path,
+    List<String> paths,
+  ) => send(device, paths);
+
+  @override
+  Future<List<BackupSet>> backups({String? share}) async => [
+    for (final b in _backupSets)
+      if (share == null || b.shareId == share) b,
+  ];
+
+  @override
+  Future<List<(String, int)>> backupFiles(BackupSet set) async => [
+    for (var i = 0; i < set.files; i++)
+      (
+        '2024/IMG_${(144 + i).toString().padLeft(4, '0')}.jpg',
+        set.bytes ~/ set.files,
+      ),
+  ];
+
+  @override
+  Future<(int, List<String>)> restoreBackup(
+    BackupSet set, {
+    List<String> only = const [],
+    required bool keepSet,
+  }) async {
+    if (!keepSet && only.isEmpty) {
+      _backupSets.removeWhere((b) => b.name == set.name);
+    }
+    return (only.isEmpty ? set.files : only.length, <String>[]);
+  }
+
+  @override
+  Future<void> deleteBackup(BackupSet set) async =>
+      _backupSets.removeWhere((b) => b.name == set.name);
+
+  @override
+  Future<int> clearBackups({String? share}) async {
+    final before = _backupSets.length;
+    _backupSets.removeWhere(
+      (b) => !b.trash && (share == null || b.shareId == share),
+    );
+    return before - _backupSets.length;
+  }
+
   @override
   Future<void> dispose() async {
     _ticker?.cancel();

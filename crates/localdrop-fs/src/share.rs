@@ -141,6 +141,9 @@ pub struct Share {
     pub permissions: PermissionOverrides,
     /// Conflict policy; `None` = the app-wide one.
     pub conflicts: Option<ConflictPolicy>,
+    /// How long backups are kept; `None` = the app-wide setting.
+    #[serde(default)]
+    pub backups: Option<crate::Retention>,
 }
 
 /// All shares and the app-wide defaults they inherit from.
@@ -152,6 +155,9 @@ pub struct ShareConfig {
     pub conflicts: ConflictPolicy,
     /// The whitelist.
     pub shares: Vec<Share>,
+    /// App-wide backup retention (default: keep until cleared).
+    #[serde(default)]
+    pub backups: crate::Retention,
 }
 
 impl Default for ShareConfig {
@@ -160,11 +166,17 @@ impl Default for ShareConfig {
             defaults: Permissions::default(),
             conflicts: ConflictPolicy::Ask,
             shares: Vec::new(),
+            backups: crate::Retention::default(),
         }
     }
 }
 
 impl ShareConfig {
+    /// A share's backup retention with the default filled in.
+    pub fn retention_of(&self, share: &Share) -> crate::Retention {
+        share.backups.unwrap_or(self.backups)
+    }
+
     /// A share's permissions with the defaults filled in (what the owner's UI shows).
     pub fn permissions_of(&self, share: &Share) -> Permissions {
         share.permissions.apply(self.defaults)
@@ -230,6 +242,7 @@ mod tests {
             audience,
             permissions: p,
             conflicts: None,
+            backups: None,
         }
     }
 

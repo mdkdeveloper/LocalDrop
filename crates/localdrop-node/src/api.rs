@@ -154,6 +154,27 @@ pub struct FileView {
     pub state: FileState,
 }
 
+/// One backup set or app-trash entry in the backup browser (`backups` / `d-backups`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSetView {
+    /// The share it belongs to.
+    pub share_id: localdrop_core::ShareId,
+    /// That share's name.
+    pub share_name: String,
+    /// The set's id within the share.
+    pub name: String,
+    /// Backup (replaced versions) or app trash (deleted files).
+    pub kind: localdrop_fs::SetKind,
+    /// When (Unix seconds).
+    pub created_unix: u64,
+    /// Which device replaced the files, if known.
+    pub from: Option<String>,
+    /// Number of files.
+    pub files: u32,
+    /// Total size.
+    pub bytes: u64,
+}
+
 /// The user's answer to an incoming request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AcceptAnswer {

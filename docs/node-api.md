@@ -165,8 +165,19 @@ defaults to read-only. Saved in the settings file.
 Uploads into a share are `send` with `Destination::Share{share_id, path}` (M4b): the
 owner checks `upload` there and for every target (nested shares, links), skips identical
 files (`FileState::Kept`), and applies the share's conflict policy (`Auto(mode)`, or
-`Ask` both sides with `ConflictAsked`). Still to be added in M4: backups and app trash (`backups`, `restore`, `clear-backups` and their desktop
-versions, M4c). App settings beyond `NodeConfig` (`settings`,
+`Ask` both sides with `ConflictAsked`). 
+
+### Backups and app trash (M4c)
+
+| Command | Screens |
+|---|---|
+| `backups(share: Option<ShareId>) -> Vec<BackupSetView{share_id, share_name, name, kind: Backup\|Trash, created_unix, from, files, bytes}>` — newest first | `backups`, `d-backups` |
+| `backup_files(share, kind, set) -> Vec<(path, size)>` | `backups` (open set) |
+| `restore_backup(share, kind, set, only: Option<Vec<path>>, keep_set) -> Restored{files, errors}` — current versions to the trash | `restore`, `d-restore` |
+| `delete_backup(share, kind, set)`, `clear_backups(share: Option, kind) -> u32` — permanent | `clear-backups`, `d-clear-backups` |
+| `set_backup_retention(share: Option, Option<Retention{max_days, max_bytes}>)` | `d-defaults`, `share` |
+
+App settings beyond `NodeConfig` (`settings`,
 `d-general`, `notifs`) follow in M6.
 
 ## Events

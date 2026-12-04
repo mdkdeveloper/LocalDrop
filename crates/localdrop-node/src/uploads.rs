@@ -290,6 +290,7 @@ mod node_tests {
             audience: Audience::AllMembers,
             permissions: p,
             conflicts: policy,
+            backups: None,
         });
         id
     }
@@ -418,6 +419,13 @@ mod node_tests {
         assert_eq!(fs::read(set.join("proj/a.txt")).unwrap(), b"old a");
         let st = b.store.receiver_state(&id).unwrap().unwrap();
         assert!(st.kept.contains(&2), "b.txt (index 2) wasn't sent");
+        // The set is recorded: when and from which device.
+        let sets =
+            localdrop_fs::backups::list_sets(&root.join("box"), localdrop_fs::SetKind::Backup);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].meta.from.as_deref(), Some("Laptop"));
+        assert_eq!(sets[0].meta.job_id, Some(id.to_string()));
+        assert_eq!((sets[0].files, sets[0].bytes), (1, 5));
         a.stop().await;
         b.stop().await;
         fs::remove_dir_all(root).unwrap();

@@ -208,6 +208,24 @@ impl Shared {
                 let _ = self.store.set_state(&j.id, JobState::Waiting);
             }
         }
+        // Old versions a crash left on their way to the trash, and retention.
+        let shares = self.settings.lock().expect("poisoned").shares.clone();
+        for s in &shares.shares {
+            let pending = s
+                .root
+                .join(localdrop_fs::INTERNAL_DIR)
+                .join("trash-pending");
+            if let Ok(jobs) = std::fs::read_dir(&pending) {
+                for j in jobs.flatten() {
+                    let _ = localdrop_fs::delete_in_share(
+                        &s.root,
+                        &j.path(),
+                        localdrop_protocol::DeleteMode::Trash,
+                    );
+                }
+            }
+            localdrop_fs::backups::apply_retention(&s.root, shares.retention_of(s));
+        }
         for (id, mut st) in self.store.receiver_states().unwrap_or_default() {
             let job = self.store.job(&id).ok().flatten();
             if job.as_ref().is_some_and(|j| j.state.is_active()) {
@@ -1317,10 +1335,26 @@ impl Link {
         // Replaced old versions that go to the trash (the share deletes to the trash).
         if !out.to_trash.is_empty() {
             let to_trash = out.to_trash.clone();
+            let roots: Vec<PathBuf> = self
+                .shared
+                .settings
+                .lock()
+                .expect("poisoned")
+                .shares
+                .shares
+                .iter()
+                .map(|s| s.root.clone())
+                .collect();
             tokio::task::spawn_blocking(move || {
                 for p in to_trash {
-                    if let Err(e) = localdrop_fs::delete(&p, localdrop_protocol::DeleteMode::Trash)
-                    {
+                    let Some(root) = roots.iter().find(|r| p.starts_with(r)) else {
+                        continue;
+                    };
+                    if let Err(e) = localdrop_fs::delete_in_share(
+                        root,
+                        &p,
+                        localdrop_protocol::DeleteMode::Trash,
+                    ) {
                         tracing::warn!(path = %p.display(), "can't move to the trash: {e}");
                     }
                 }
@@ -1386,13 +1420,65 @@ impl Link {
                     continue;
                 };
                 let mode = target.delete_mode(&abs);
-                match localdrop_fs::delete(&abs, mode) {
+                match localdrop_fs::delete_in_share(&target.share.root, &abs, mode) {
                     Ok(()) => tracing::info!(%id, path = %rel, ?mode, "removed (mirror)"),
                     Err(e) => tracing::warn!(%id, path = %rel, "can't remove (mirror): {e}"),
                 }
             }
         })
         .await;
+    }
+
+    /// After an upload that replaced files with backups: records the set (when, from
+    /// which device) and applies the share's retention.
+    fn record_backup_set(&self, job: &Job) {
+        let shares = self
+            .shared
+            .settings
+            .lock()
+            .expect("poisoned")
+            .shares
+            .clone();
+        let Ok(Some(target)) = crate::uploads::upload_target(&shares, &self.peer, &job.destination)
+        else {
+            return;
+        };
+        let set = target
+            .share
+            .root
+            .join(localdrop_fs::INTERNAL_DIR)
+            .join("backups")
+            .join(format!(
+                "{}_{}",
+                crate::uploads::backup_stamp(job.created_unix),
+                job.id
+            ));
+        if !set.is_dir() {
+            return;
+        }
+        let from = self
+            .shared
+            .store
+            .device(&self.peer)
+            .ok()
+            .flatten()
+            .map(|d| d.name);
+        let _ = localdrop_fs::backups::write_meta(
+            &set,
+            &localdrop_fs::SetMeta {
+                created_unix: job.created_unix,
+                job_id: Some(job.id.to_string()),
+                from,
+            },
+        );
+        let retention = shares.retention_of(&target.share);
+        let root = target.share.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let n = localdrop_fs::backups::apply_retention(&root, retention);
+            if n > 0 {
+                tracing::info!(sets = n, "old backup sets removed");
+            }
+        });
     }
 
     /// Sends `JobDone` once every file has an outcome. Returns whether it did.
@@ -1416,6 +1502,7 @@ impl Link {
         if let Some(root) = mirror_root {
             self.mirror(&job, root).await;
         }
+        self.record_backup_set(&job);
         self.plans.lock().expect("poisoned").remove(&id);
         self.reported.remove(&id);
         self.speeds.remove(&id);

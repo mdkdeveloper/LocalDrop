@@ -195,6 +195,189 @@ fn conflict_mode(m: ln::ConflictMode) -> ConflictModeDto {
     }
 }
 
+// -- shares, remote browsing, backups (M4) ------------------------------------------------
+
+pub enum DeleteModeDto {
+    Deny,
+    Trash,
+    Permanent,
+}
+
+fn delete_mode(d: ln::DeleteMode) -> DeleteModeDto {
+    match d {
+        ln::DeleteMode::Deny => DeleteModeDto::Deny,
+        ln::DeleteMode::Trash => DeleteModeDto::Trash,
+        ln::DeleteMode::Permanent => DeleteModeDto::Permanent,
+    }
+}
+
+fn delete_mode_in(d: DeleteModeDto) -> ln::DeleteMode {
+    match d {
+        DeleteModeDto::Deny => ln::DeleteMode::Deny,
+        DeleteModeDto::Trash => ln::DeleteMode::Trash,
+        DeleteModeDto::Permanent => ln::DeleteMode::Permanent,
+    }
+}
+
+fn conflict_mode_in(m: ConflictModeDto) -> ln::ConflictMode {
+    match m {
+        ConflictModeDto::KeepExisting => ln::ConflictMode::KeepExisting,
+        ConflictModeDto::KeepBoth => ln::ConflictMode::KeepBoth,
+        ConflictModeDto::ReplaceWithBackup => ln::ConflictMode::ReplaceWithBackup,
+        ConflictModeDto::ReplaceConflicting => ln::ConflictMode::ReplaceConflicting,
+        ConflictModeDto::Mirror => ln::ConflictMode::Mirror,
+    }
+}
+
+/// Permissions with every field set (effective, or the app defaults).
+pub struct PermsDto {
+    pub browse: bool,
+    pub download: bool,
+    pub upload: bool,
+    pub delete: DeleteModeDto,
+}
+
+/// A share's own settings: `None` = like the app default.
+pub struct OverridesDto {
+    pub browse: Option<bool>,
+    pub download: Option<bool>,
+    pub upload: Option<bool>,
+    pub delete: Option<DeleteModeDto>,
+    /// `conflicts_set` false = the app's policy; otherwise `conflicts_auto` (None = Ask).
+    pub conflicts_set: bool,
+    pub conflicts_auto: Option<ConflictModeDto>,
+    /// Backup retention; `retention_set` false = the app's.
+    pub retention_set: bool,
+    pub keep_days: u32,
+    pub keep_mb: u64,
+}
+
+/// One of this device's shared folders.
+pub struct ShareDto {
+    pub id: String,
+    pub name: String,
+    pub root: String,
+    /// Empty = all group members.
+    pub devices: Vec<String>,
+    pub overrides: OverridesDto,
+    /// With the defaults filled in.
+    pub effective: PermsDto,
+}
+
+/// App-wide defaults for shares (`d-defaults`).
+pub struct ShareDefaultsDto {
+    pub perms: PermsDto,
+    /// None = Ask.
+    pub conflicts_auto: Option<ConflictModeDto>,
+    /// 0 = no limit.
+    pub keep_days: u32,
+    pub keep_mb: u64,
+}
+
+/// A share of another device, with this device's permissions there.
+pub struct RemoteShareDto {
+    pub id: String,
+    pub name: String,
+    pub perms: PermsDto,
+}
+
+pub enum EntryKindDto {
+    File,
+    Dir,
+    Symlink,
+}
+
+pub struct DirEntryDto {
+    pub name: String,
+    pub kind: EntryKindDto,
+    pub size: u64,
+    pub mtime_unix_ms: i64,
+}
+
+pub struct DirPageDto {
+    pub entries: Vec<DirEntryDto>,
+    /// Pass back for the next page; `None` on the last.
+    pub next: Option<Vec<u8>>,
+}
+
+pub struct SearchHitDto {
+    pub share_id: String,
+    pub path: String,
+    pub kind: EntryKindDto,
+    pub size: u64,
+    pub mtime_unix_ms: i64,
+}
+
+pub struct SearchPageDto {
+    pub hits: Vec<SearchHitDto>,
+    pub next: Option<Vec<u8>>,
+}
+
+pub struct PathResultDto {
+    pub path: String,
+    /// `None` = deleted.
+    pub error: Option<String>,
+}
+
+pub struct BackupSetDto {
+    pub share_id: String,
+    pub share_name: String,
+    pub name: String,
+    /// App trash rather than a backup set.
+    pub trash: bool,
+    pub created_unix: u64,
+    pub from: Option<String>,
+    pub files: u32,
+    pub bytes: u64,
+}
+
+pub struct BackupFileDto {
+    pub path: String,
+    pub size: u64,
+}
+
+pub struct RestoredDto {
+    pub files: u32,
+    /// `path: why` for files that could not be put back.
+    pub errors: Vec<String>,
+}
+
+fn kind(k: ln::EntryKind) -> EntryKindDto {
+    match k {
+        ln::EntryKind::File => EntryKindDto::File,
+        ln::EntryKind::Dir => EntryKindDto::Dir,
+        ln::EntryKind::Symlink => EntryKindDto::Symlink,
+    }
+}
+
+fn perms(p: ln::Permissions) -> PermsDto {
+    PermsDto {
+        browse: p.browse,
+        download: p.download,
+        upload: p.upload,
+        delete: delete_mode(p.delete),
+    }
+}
+
+fn retention_in(days: u32, mb: u64) -> ln::Retention {
+    ln::Retention {
+        max_days: (days > 0).then_some(days),
+        max_bytes: (mb > 0).then_some(mb * 1_000_000),
+    }
+}
+
+fn share_id(s: &str) -> Result<localdrop_core::ShareId> {
+    localdrop_core::ShareId::from_str(s).map_err(|_| anyhow!("bad share id {s}"))
+}
+
+fn set_kind(trash: bool) -> ln::SetKind {
+    if trash {
+        ln::SetKind::Trash
+    } else {
+        ln::SetKind::Backup
+    }
+}
+
 pub enum FileStateDto {
     Waiting,
     Done,
@@ -779,6 +962,409 @@ impl LdNode {
             Ok(())
         })
         .await
+    }
+
+    // -- own shares (M4) --
+
+    #[frb(sync)]
+    pub fn shares(&self) -> Vec<ShareDto> {
+        self.node
+            .shares()
+            .into_iter()
+            .map(|(s, eff)| ShareDto {
+                id: s.id.to_string(),
+                name: s.name,
+                root: s
+                    .root
+                    .to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .to_owned(),
+                devices: match s.audience {
+                    ln::Audience::AllMembers => vec![],
+                    ln::Audience::Devices(d) => d.iter().map(ToString::to_string).collect(),
+                },
+                overrides: OverridesDto {
+                    browse: s.permissions.browse,
+                    download: s.permissions.download,
+                    upload: s.permissions.upload,
+                    delete: s.permissions.delete.map(delete_mode),
+                    conflicts_set: s.conflicts.is_some(),
+                    conflicts_auto: match s.conflicts {
+                        Some(ln::ConflictPolicy::Auto(m)) => Some(conflict_mode(m)),
+                        _ => None,
+                    },
+                    retention_set: s.backups.is_some(),
+                    keep_days: s.backups.and_then(|r| r.max_days).unwrap_or(0),
+                    keep_mb: s
+                        .backups
+                        .and_then(|r| r.max_bytes)
+                        .map_or(0, |b| b / 1_000_000),
+                },
+                effective: perms(eff),
+            })
+            .collect()
+    }
+
+    fn share_parts(
+        &self,
+        devices: Vec<String>,
+        o: OverridesDto,
+    ) -> Result<(
+        ln::Audience,
+        ln::PermissionOverrides,
+        Option<ln::ConflictPolicy>,
+        Option<ln::Retention>,
+    )> {
+        let audience = if devices.is_empty() {
+            ln::Audience::AllMembers
+        } else {
+            ln::Audience::Devices(
+                devices
+                    .iter()
+                    .map(|d| device_id(d))
+                    .collect::<Result<_>>()?,
+            )
+        };
+        let p = ln::PermissionOverrides {
+            browse: o.browse,
+            download: o.download,
+            upload: o.upload,
+            delete: o.delete.map(delete_mode_in),
+        };
+        let c = o.conflicts_set.then(|| match o.conflicts_auto {
+            Some(m) => ln::ConflictPolicy::Auto(conflict_mode_in(m)),
+            None => ln::ConflictPolicy::Ask,
+        });
+        let r = o
+            .retention_set
+            .then(|| retention_in(o.keep_days, o.keep_mb));
+        Ok((audience, p, c, r))
+    }
+
+    /// Adds a folder to the whitelist; returns its id.
+    #[frb(sync)]
+    pub fn add_share(
+        &self,
+        name: String,
+        root: String,
+        devices: Vec<String>,
+        overrides: OverridesDto,
+    ) -> Result<String> {
+        let (audience, p, c, r) = self.share_parts(devices, overrides)?;
+        let id = self.node.add_share(name, root.into(), audience, p)?;
+        if c.is_some() || r.is_some() {
+            let mut s = self
+                .node
+                .shares()
+                .into_iter()
+                .map(|(s, _)| s)
+                .find(|s| s.id == id)
+                .ok_or_else(|| anyhow!("share vanished"))?;
+            s.conflicts = c;
+            s.backups = r;
+            self.node.update_share(s)?;
+        }
+        Ok(id.to_string())
+    }
+
+    /// Changes a share's name, audience and settings (not its folder).
+    #[frb(sync)]
+    pub fn update_share(
+        &self,
+        id: String,
+        name: String,
+        devices: Vec<String>,
+        overrides: OverridesDto,
+    ) -> Result<()> {
+        let id = share_id(&id)?;
+        let (audience, permissions, conflicts, backups) = self.share_parts(devices, overrides)?;
+        let mut s = self
+            .node
+            .shares()
+            .into_iter()
+            .map(|(s, _)| s)
+            .find(|s| s.id == id)
+            .ok_or_else(|| anyhow!("no such share"))?;
+        s.name = name;
+        s.audience = audience;
+        s.permissions = permissions;
+        s.conflicts = conflicts;
+        s.backups = backups;
+        self.node.update_share(s)?;
+        Ok(())
+    }
+
+    #[frb(sync)]
+    pub fn remove_share(&self, id: String) -> Result<()> {
+        Ok(self.node.remove_share(share_id(&id)?)?)
+    }
+
+    #[frb(sync)]
+    pub fn share_defaults(&self) -> ShareDefaultsDto {
+        let (p, c) = self.node.share_defaults();
+        let r = self.node.settings().shares.backups;
+        ShareDefaultsDto {
+            perms: perms(p),
+            conflicts_auto: match c {
+                ln::ConflictPolicy::Auto(m) => Some(conflict_mode(m)),
+                ln::ConflictPolicy::Ask => None,
+            },
+            keep_days: r.max_days.unwrap_or(0),
+            keep_mb: r.max_bytes.map_or(0, |b| b / 1_000_000),
+        }
+    }
+
+    #[frb(sync)]
+    pub fn set_share_defaults(&self, d: ShareDefaultsDto) -> Result<()> {
+        let p = ln::Permissions {
+            browse: d.perms.browse,
+            download: d.perms.download,
+            upload: d.perms.upload,
+            delete: delete_mode_in(d.perms.delete),
+        };
+        let c = match d.conflicts_auto {
+            Some(m) => ln::ConflictPolicy::Auto(conflict_mode_in(m)),
+            None => ln::ConflictPolicy::Ask,
+        };
+        self.node.set_share_defaults(p, c)?;
+        Ok(self
+            .node
+            .set_backup_retention(None, Some(retention_in(d.keep_days, d.keep_mb)))?)
+    }
+
+    // -- other devices' shares (M4) --
+
+    pub async fn remote_shares(&self, device: String) -> Result<Vec<RemoteShareDto>> {
+        let node = Arc::clone(&self.node);
+        let peer = device_id(&device)?;
+        on_rt(async move {
+            Ok(node
+                .remote_shares(peer)
+                .await?
+                .into_iter()
+                .map(|s| RemoteShareDto {
+                    id: s.share_id.to_string(),
+                    name: s.name,
+                    perms: PermsDto {
+                        browse: s.permissions.browse,
+                        download: s.permissions.download,
+                        upload: s.permissions.upload,
+                        delete: delete_mode(s.permissions.delete),
+                    },
+                })
+                .collect())
+        })
+        .await
+    }
+
+    pub async fn list_dir(
+        &self,
+        device: String,
+        share: String,
+        path: String,
+        cursor: Option<Vec<u8>>,
+    ) -> Result<DirPageDto> {
+        let node = Arc::clone(&self.node);
+        let (peer, share) = (device_id(&device)?, share_id(&share)?);
+        on_rt(async move {
+            let (entries, next) = node.list_dir(peer, share, path, cursor).await?;
+            Ok(DirPageDto {
+                entries: entries
+                    .into_iter()
+                    .map(|e| DirEntryDto {
+                        name: e.name,
+                        kind: kind(e.kind),
+                        size: e.size,
+                        mtime_unix_ms: e.mtime_unix_ms,
+                    })
+                    .collect(),
+                next,
+            })
+        })
+        .await
+    }
+
+    pub async fn search(
+        &self,
+        device: String,
+        query: String,
+        cursor: Option<Vec<u8>>,
+    ) -> Result<SearchPageDto> {
+        let node = Arc::clone(&self.node);
+        let peer = device_id(&device)?;
+        on_rt(async move {
+            let (hits, next) = node.search(peer, vec![], query, cursor).await?;
+            Ok(SearchPageDto {
+                hits: hits
+                    .into_iter()
+                    .map(|h| SearchHitDto {
+                        share_id: h.share_id.to_string(),
+                        path: h.path,
+                        kind: kind(h.kind),
+                        size: h.size,
+                        mtime_unix_ms: h.mtime_unix_ms,
+                    })
+                    .collect(),
+                next,
+            })
+        })
+        .await
+    }
+
+    /// Downloads from a device's share into `to`; returns the job id.
+    pub async fn download(
+        &self,
+        device: String,
+        share: String,
+        paths: Vec<String>,
+        to: String,
+    ) -> Result<String> {
+        let node = Arc::clone(&self.node);
+        let (peer, share) = (device_id(&device)?, share_id(&share)?);
+        on_rt(async move {
+            Ok(node
+                .download(peer, share, paths, to.into())
+                .await?
+                .to_string())
+        })
+        .await
+    }
+
+    pub async fn delete_remote(
+        &self,
+        device: String,
+        share: String,
+        paths: Vec<String>,
+    ) -> Result<Vec<PathResultDto>> {
+        let node = Arc::clone(&self.node);
+        let (peer, share) = (device_id(&device)?, share_id(&share)?);
+        on_rt(async move {
+            Ok(node
+                .delete_remote(peer, share, paths)
+                .await?
+                .into_iter()
+                .map(|(path, error)| PathResultDto { path, error })
+                .collect())
+        })
+        .await
+    }
+
+    pub async fn make_dir(&self, device: String, share: String, path: String) -> Result<()> {
+        let node = Arc::clone(&self.node);
+        let (peer, share) = (device_id(&device)?, share_id(&share)?);
+        on_rt(async move { Ok(node.make_dir(peer, share, path).await?) }).await
+    }
+
+    /// Uploads files and folders into a device's share (`path` inside it).
+    pub async fn send_to_share(
+        &self,
+        device: String,
+        share: String,
+        path: String,
+        paths: Vec<String>,
+    ) -> Result<String> {
+        let node = Arc::clone(&self.node);
+        let target = device_id(&device)?;
+        let share_id = share_id(&share)?;
+        on_rt(async move {
+            tokio::task::spawn_blocking(move || {
+                node.send(ln::SendRequest {
+                    target,
+                    sources: paths.into_iter().map(Into::into).collect(),
+                    destination: Destination::Share { share_id, path },
+                })
+                .map(|id| id.to_string())
+                .map_err(|e| anyhow!("{e}"))
+            })
+            .await
+            .context("send task failed")?
+        })
+        .await
+    }
+
+    // -- backups (M4c) --
+
+    /// Backup sets and app-trash entries; `share` None = all folders.
+    #[frb(sync)]
+    pub fn backups(&self, share: Option<String>) -> Result<Vec<BackupSetDto>> {
+        let id = share.map(|s| share_id(&s)).transpose()?;
+        Ok(self
+            .node
+            .backups(id)
+            .into_iter()
+            .map(|b| BackupSetDto {
+                share_id: b.share_id.to_string(),
+                share_name: b.share_name,
+                name: b.name,
+                trash: b.kind == ln::SetKind::Trash,
+                created_unix: b.created_unix,
+                from: b.from,
+                files: b.files,
+                bytes: b.bytes,
+            })
+            .collect())
+    }
+
+    #[frb(sync)]
+    pub fn backup_files(
+        &self,
+        share: String,
+        trash: bool,
+        set: String,
+    ) -> Result<Vec<BackupFileDto>> {
+        Ok(self
+            .node
+            .backup_files(share_id(&share)?, set_kind(trash), set)?
+            .into_iter()
+            .map(|(path, size)| BackupFileDto { path, size })
+            .collect())
+    }
+
+    /// Restores a set (or `only` these paths; empty = all); the current versions go to
+    /// the trash.
+    pub async fn restore_backup(
+        &self,
+        share: String,
+        trash: bool,
+        set: String,
+        only: Vec<String>,
+        keep_set: bool,
+    ) -> Result<RestoredDto> {
+        let node = Arc::clone(&self.node);
+        let share = share_id(&share)?;
+        on_rt(async move {
+            tokio::task::spawn_blocking(move || {
+                let only = (!only.is_empty()).then_some(only);
+                node.restore_backup(share, set_kind(trash), set, only, keep_set)
+                    .map(|r| RestoredDto {
+                        files: r.files,
+                        errors: r
+                            .errors
+                            .into_iter()
+                            .map(|(p, e)| format!("{p}: {e}"))
+                            .collect(),
+                    })
+                    .map_err(|e| anyhow!("{e}"))
+            })
+            .await
+            .context("restore task failed")?
+        })
+        .await
+    }
+
+    #[frb(sync)]
+    pub fn delete_backup(&self, share: String, trash: bool, set: String) -> Result<()> {
+        Ok(self
+            .node
+            .delete_backup(share_id(&share)?, set_kind(trash), set)?)
+    }
+
+    /// Deletes all backup sets (`trash` = empties the app trash instead) of one folder
+    /// or all, for good. Returns how many sets went.
+    #[frb(sync)]
+    pub fn clear_backups(&self, share: Option<String>, trash: bool) -> Result<u32> {
+        let id = share.map(|s| share_id(&s)).transpose()?;
+        Ok(self.node.clear_backups(id, set_kind(trash))?)
     }
 
     // -- jobs --

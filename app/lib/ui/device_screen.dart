@@ -5,6 +5,7 @@ import '../app.dart';
 import '../node/models.dart';
 import '../theme/theme.dart';
 import 'format.dart';
+import 'remote_browser.dart';
 import 'widgets.dart';
 
 /// One device: what's queued for it and (from M4) its shared folders
@@ -79,16 +80,13 @@ class DeviceScreen extends StatelessWidget {
         else
           GroupCard(children: [for (final j in queued) JobTile(j)]),
         const SectionLabel('Shared folders'),
-        Card(
-          child: ListTile(
-            leading: Icon(Icons.inbox_outlined, color: c.accent),
-            title: const Text('Inbox'),
-            subtitle: Text(
-              'Browsing shared folders comes with M4.',
-              style: t.bodySmall,
-            ),
+        if (online)
+          RemoteSharesSection(id)
+        else
+          Text(
+            'Its shared folders show up while it is online.',
+            style: t.bodySmall,
           ),
-        ),
       ],
     );
   }

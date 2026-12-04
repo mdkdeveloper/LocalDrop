@@ -71,10 +71,14 @@ tool/gen_tokens.dart   regenerates tokens.g.dart
 | Transfers | `transfers`, `d-transfers`, `d-low-space`, `empty-transfers` | queues per device and direction, progress, low space, finished |
 | Job menu | `job-menu`, `d-job-menu` | actions that fit the state, destructive last |
 | Incoming request | `incoming`, `d-incoming` | accept / decline, always accept |
-| Conflict | `conflict`, `d-conflict` | allowed modes; first answer wins |
+| Conflict | `conflict`, `d-conflict`, `mirror`, `d-mirror` | allowed modes; first answer wins; second confirm for *Replace the whole folder* |
+| Transfer details | `details`, `d-details` | totals, speed, file list with filter, *Retry failed* |
 | New network | `new-net`, `d-new-net` | banner: Trust / Not now / Never ask |
-| Device | `d-remote`, `d-offline`, `files-offline`, `files-root` | queued jobs, send-ahead hint; shares from M4 |
-| Folders, Settings | `folders`, `settings` | placeholders until M4 / M6 |
+| Device | `d-remote`, `d-offline`, `files-offline`, `files-root`, `send` | send files or a folder, queued jobs, send-ahead hint, its shared folders |
+| Remote folder, search | `files-remote`, `d-remote-folder`, `search`, `d-search`, `delete` | browse, select, download into a folder, delete, new folder, upload here |
+| Shared folders | `folders`, `empty-folders`, `add-share`, `d-add-share`, `share`, `d-defaults` | own shares, add / edit / stop sharing, inherited permissions, defaults |
+| Backups | `backups`, `d-backups`, `restore`, `clear-backups` | sets per folder, restore set or file, delete, clear all |
+| Settings | `settings`, `d-general` | receive folder, backups, folder defaults; more in M6 |
 
 Not yet: the Inter font (system font for now), the design's own icon set (Material
-icons for now), file pickers and drag & drop (need the bridge).
+icons for now), drag & drop (M6). File and folder pickers use `file_selector`.

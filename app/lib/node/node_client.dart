@@ -101,5 +101,90 @@ abstract class NodeClient {
   /// Forgets a device and its pinned key; its queued jobs are cancelled.
   Future<void> forgetDevice(String device);
 
+  // -- this device's shared folders (M4) --
+
+  Future<List<OwnShare>> shares();
+
+  /// Adds a folder; [devices] empty = all members. Returns its id.
+  Future<String> addShare(
+    String name,
+    String root,
+    List<String> devices,
+    ShareOverrides overrides,
+  );
+
+  Future<void> updateShare(
+    String id,
+    String name,
+    List<String> devices,
+    ShareOverrides overrides,
+  );
+
+  /// Stops sharing; files are not touched.
+  Future<void> removeShare(String id);
+
+  Future<ShareDefaults> shareDefaults();
+
+  Future<void> setShareDefaults(ShareDefaults defaults);
+
+  // -- other devices' shares (M4) --
+
+  Future<List<RemoteShare>> remoteShares(String device);
+
+  Future<EntryPage> listDir(
+    String device,
+    String share,
+    String path, {
+    List<int>? cursor,
+  });
+
+  /// Name search in all shares of [device] it may browse.
+  Future<EntryPage> search(String device, String query, {List<int>? cursor});
+
+  /// Downloads into [to]; returns the job id (it arrives as `JobAdded`).
+  Future<String> download(
+    String device,
+    String share,
+    List<String> paths,
+    String to,
+  );
+
+  /// Per path: `null` = deleted, otherwise why not.
+  Future<Map<String, String?>> deleteRemote(
+    String device,
+    String share,
+    List<String> paths,
+  );
+
+  Future<void> makeDir(String device, String share, String path);
+
+  /// Uploads files and folders into [path] of a device's share.
+  Future<String> sendToShare(
+    String device,
+    String share,
+    String path,
+    List<String> paths,
+  );
+
+  // -- backups and the app trash (M4c) --
+
+  /// Newest first; [share] null = all folders.
+  Future<List<BackupSet>> backups({String? share});
+
+  Future<List<(String, int)>> backupFiles(BackupSet set);
+
+  /// Restores [only] these paths (empty = all); the current versions go to the trash.
+  /// Returns files restored and errors.
+  Future<(int, List<String>)> restoreBackup(
+    BackupSet set, {
+    List<String> only = const [],
+    required bool keepSet,
+  });
+
+  Future<void> deleteBackup(BackupSet set);
+
+  /// Deletes all backup sets of one folder or all, for good. Returns how many.
+  Future<int> clearBackups({String? share});
+
   Future<void> dispose();
 }

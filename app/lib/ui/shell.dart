@@ -10,7 +10,7 @@ import 'dialogs.dart';
 import 'known_devices.dart';
 import 'format.dart';
 import 'networks.dart';
-import 'placeholder_screen.dart';
+import 'folders_screen.dart';
 import 'settings_screen.dart';
 import 'transfers_screen.dart';
 import 'widgets.dart';
@@ -160,7 +160,7 @@ class _ShellState extends State<Shell> {
       onOpen: (id) => _openDevice(id),
       onTransfers: () => _go(const SectionPlace(Section.transfers)),
     ),
-    SectionPlace(section: Section.folders) => const PlaceholderScreen.folders(),
+    SectionPlace(section: Section.folders) => const FoldersScreen(),
     SectionPlace(section: Section.settings) => SettingsScreen(
       tab: _settingsTab,
       onTab: (t) => setState(() => _settingsTab = t),
@@ -228,11 +228,12 @@ class _ShellState extends State<Shell> {
   }
 
   Widget _desktop(BuildContext context) {
-    // A phone tab that has no desktop place maps to Transfers.
+    // A phone tab that has no desktop place (Files) maps to Transfers.
     final place =
         _place is SectionPlace &&
             (_place as SectionPlace).section != Section.settings &&
-            (_place as SectionPlace).section != Section.transfers
+            (_place as SectionPlace).section != Section.transfers &&
+            (_place as SectionPlace).section != Section.folders
         ? const SectionPlace(Section.transfers)
         : _place;
     return Scaffold(
@@ -443,6 +444,12 @@ class _Sidebar extends StatelessWidget {
                 ? StateChip('${s.runningCount}', tone: ChipTone.accent)
                 : null,
             onTap: () => onGo(const SectionPlace(Section.transfers)),
+          ),
+          _SideItem(
+            selected: place == const SectionPlace(Section.folders),
+            lead: Icon(Icons.folder_shared_outlined, color: c.mute),
+            title: 'Shared folders',
+            onTap: () => onGo(const SectionPlace(Section.folders)),
           ),
           _SideItem(
             selected: place == const SectionPlace(Section.settings),
