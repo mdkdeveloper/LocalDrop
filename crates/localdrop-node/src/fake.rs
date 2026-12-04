@@ -91,6 +91,7 @@ fn job(
         direction,
         name: name.into(),
         destination: Destination::Inbox,
+        share_name: String::new(),
         deferred: false,
         files_total: files,
         bytes_total: bytes,

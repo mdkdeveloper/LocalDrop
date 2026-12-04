@@ -161,7 +161,7 @@ impl Shared {
         });
         if let Some(job) = self.store.job(&id)? {
             self.emit(NodeEvent::JobUpdated {
-                job: JobView::from(&job),
+                job: self.job_view(&job),
             });
         }
         self.link_cmd(&job.peer, LinkCmd::Kick);
@@ -214,7 +214,7 @@ impl Shared {
             .update_job(&id, &mut |j| j.expires_unix = expires_unix)?;
         let job = self.store.job(&id)?.ok_or(Error::NotFound)?;
         self.emit(NodeEvent::JobUpdated {
-            job: JobView::from(&job),
+            job: self.job_view(&job),
         });
         self.expire_if_due(&job);
         Ok(())
@@ -237,7 +237,7 @@ impl Shared {
         let job = self.store.job(&id)?.ok_or(Error::NotFound)?;
         tracing::info!(%id, destination = ?job.destination, "destination changed");
         self.emit(NodeEvent::JobUpdated {
-            job: JobView::from(&job),
+            job: self.job_view(&job),
         });
         Ok(())
     }
@@ -268,6 +268,31 @@ impl Shared {
     }
 
     /// A peer's shares from the last connection (empty if never fetched).
+    /// A job as front-ends see it, with the destination share's name filled in.
+    pub(crate) fn job_view(&self, job: &Job) -> JobView {
+        let mut view = JobView::from(job);
+        if let Destination::Share { share_id, .. } = &job.destination {
+            view.share_name = match job.direction {
+                Direction::Outgoing => self
+                    .cached_shares(&job.peer)
+                    .into_iter()
+                    .find(|s| &s.share_id == share_id)
+                    .map(|s| s.name),
+                Direction::Incoming => {
+                    let settings = self.settings.lock().expect("poisoned");
+                    settings
+                        .shares
+                        .shares
+                        .iter()
+                        .find(|s| &s.id == share_id)
+                        .map(|s| s.name.clone())
+                }
+            }
+            .unwrap_or_default();
+        }
+        view
+    }
+
     pub(crate) fn cached_shares(&self, peer: &DeviceId) -> Vec<ShareInfo> {
         self.settings
             .lock()
@@ -688,6 +713,9 @@ mod tests {
             Err(Error::PermissionDenied)
         ));
         a.change_destination(report, to(projects)).unwrap();
+        // The view names the share from the cached list.
+        let job = a.store.job(&report).unwrap().unwrap();
+        assert_eq!(a.job_view(&job).share_name, "Projects");
         let notes = queue(&a, desk.id(), &[root.join("src/notes.txt")], to(music));
 
         // Meanwhile the owner takes back `upload` on Music.

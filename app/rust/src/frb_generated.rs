@@ -3637,9 +3637,11 @@ impl SseDecode for crate::api::node::DestinationDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_shareId = <String>::sse_decode(deserializer);
+        let mut var_shareName = <String>::sse_decode(deserializer);
         let mut var_path = <String>::sse_decode(deserializer);
         return crate::api::node::DestinationDto {
             share_id: var_shareId,
+            share_name: var_shareName,
             path: var_path,
         };
     }
@@ -4799,6 +4801,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::node::DestinationDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.share_id.into_into_dart().into_dart(),
+            self.share_name.into_into_dart().into_dart(),
             self.path.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -5628,6 +5631,7 @@ impl SseEncode for crate::api::node::DestinationDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.share_id, serializer);
+        <String>::sse_encode(self.share_name, serializer);
         <String>::sse_encode(self.path, serializer);
     }
 }

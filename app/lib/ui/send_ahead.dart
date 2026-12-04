@@ -205,11 +205,13 @@ class QueueTargetPicker extends StatefulWidget {
 
 class _QueueTargetPickerState extends State<QueueTargetPicker> {
   List<RemoteShare> shares = const [];
+  String? _loadedFor;
 
+  // Not in initState: the app state is an inherited widget, not reachable there.
   @override
-  void initState() {
-    super.initState();
-    _load();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_loadedFor != widget.device) _load();
   }
 
   @override
@@ -219,12 +221,14 @@ class _QueueTargetPickerState extends State<QueueTargetPicker> {
   }
 
   Future<void> _load() async {
+    final device = _loadedFor = widget.device;
+    final List<RemoteShare> v;
     try {
-      final v = await uploadableShares(context, widget.device);
-      if (mounted) setState(() => shares = v);
-    } catch (_) {
-      // No cached list: the inbox is the only choice.
+      v = await uploadableShares(context, device);
+    } on StateError {
+      return; // no cached list: the inbox is the only choice
     }
+    if (mounted && _loadedFor == device) setState(() => shares = v);
   }
 
   @override
@@ -330,7 +334,7 @@ class _QueuedRow extends StatelessWidget {
     final c = context.ld;
     final t = Theme.of(context).textTheme;
     final sub = [
-      if (job.filesTotal > 1) 'Folder · ${job.filesTotal} files',
+      if (job.filesTotal > 1) '${job.filesTotal} files',
       formatBytes(job.bytesTotal),
     ].join(' · ');
     final meta = [

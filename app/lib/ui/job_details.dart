@@ -169,12 +169,7 @@ class _JobDetailsScreenState extends State<JobDetailsScreen> {
                           ),
                         ),
                       ],
-                      _Fact(
-                        'Destination',
-                        job.destination is InboxDestination
-                            ? 'Inbox'
-                            : (job.destination as ShareDestination).shareName,
-                      ),
+                      _Fact('Destination', destinationLabel(job.destination)),
                     ],
                   ),
                 ],

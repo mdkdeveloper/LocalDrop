@@ -629,7 +629,7 @@ class RustNode implements NodeClient {
 
   static Destination _destination(rs.DestinationDto d) => d.shareId.isEmpty
       ? const InboxDestination()
-      : ShareDestination(d.shareId, '', d.path);
+      : ShareDestination(d.shareId, d.shareName, d.path);
 
   static JobState _state(rs.JobStateDto s) => JobState.values.byName(s.name);
 

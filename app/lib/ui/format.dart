@@ -50,10 +50,13 @@ String destinationLabel(Destination d) => switch (d) {
 String formatExpiry(int unixSeconds, {DateTime? now}) {
   final left = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000)
       .difference(now ?? DateTime.now());
-  if (left.inMinutes < 1) return 'expires soon';
-  if (left.inHours < 1) return 'expires in ${left.inMinutes} min';
-  if (left.inDays < 2) return 'expires in ${left.inHours} h';
-  return 'expires in ${left.inDays} days';
+  // Rounded up: a job set to expire in 3 days still says so a few seconds later.
+  final minutes = (left.inSeconds / 60).ceil();
+  if (minutes <= 1) return 'expires soon';
+  if (minutes <= 60) return 'expires in $minutes min';
+  final hours = (minutes / 60).ceil();
+  if (hours <= 48) return 'expires in $hours h';
+  return 'expires in ${(hours / 24).ceil()} days';
 }
 
 /// Queue labels from docs/transfers.md#queue-ui.

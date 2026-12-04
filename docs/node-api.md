@@ -136,8 +136,10 @@ its structure, symbolic links are skipped. With `OutboxStorage::CopyToCache` the
 are copied into `<cache>/<job id>/` and the copies are deleted when the job is cancelled.
 The job name is the item's name, or *"first and N more"* for several items.
 
-`JobView{id, peer, direction: Outgoing|Incoming, name, destination, deferred, files_total,
-bytes_total, bytes_done, state, created_unix, expires_unix}`.
+`JobView{id, peer, direction: Outgoing|Incoming, name, destination, share_name, deferred,
+files_total, bytes_total, bytes_done, state, created_unix, expires_unix}`. `share_name` names
+the destination share: this device's own for an incoming job, the peer's cached share list
+for an outgoing one; empty for the inbox or when unknown.
 
 Send ahead (M5, [deferred-send.md](deferred-send.md)): a deferred job is checked against
 the disk before its first offer; changes put it in `SourceChanged` with a

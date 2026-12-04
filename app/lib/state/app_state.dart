@@ -112,12 +112,9 @@ class AppState extends ChangeNotifier {
         untrustedNetwork = e;
         _refreshNetworks();
       case PeerFound(:final device):
-        _device(
-          device,
-          (d) => d.presence == Presence.online
-              ? d
-              : d.copyWith(presence: Presence.found),
-        );
+        // Only sent for a device that isn't connected: seen again, or its
+        // connection closed while it is still announced.
+        _device(device, (d) => d.copyWith(presence: Presence.found));
       case PeerOnline(:final device, :final name):
         devices[device] =
             (devices[device] ?? DeviceView(id: device, name: name)).copyWith(

@@ -652,7 +652,7 @@ impl Node {
     pub fn jobs(&self) -> Result<Vec<JobView>> {
         let mut jobs = self.store.jobs()?;
         jobs.sort_by_key(|j| (!j.state.is_active(), j.position, j.created_unix));
-        Ok(jobs.iter().map(JobView::from).collect())
+        Ok(jobs.iter().map(|j| self.shared.job_view(j)).collect())
     }
 
     /// Applies an action from a job's ⋮ menu.
