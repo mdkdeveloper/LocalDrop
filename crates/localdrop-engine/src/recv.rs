@@ -589,14 +589,28 @@ fn preallocate(f: &File, size: u64) -> std::io::Result<()> {
     if size >= MIN { f.set_len(size) } else { Ok(()) }
 }
 
-fn set_times(f: &File, target: &TargetFile) {
-    let t = if target.mtime_unix_ms >= 0 {
-        UNIX_EPOCH + Duration::from_millis(target.mtime_unix_ms as u64)
+/// The modification time a peer sent, if this system can represent it (Windows can't
+/// go before 1601, and nobody can go 290 million years ahead: `+`/`-` would panic).
+pub(crate) fn mtime_of(unix_ms: i64) -> Option<std::time::SystemTime> {
+    let d = Duration::from_millis(unix_ms.unsigned_abs());
+    if unix_ms >= 0 {
+        UNIX_EPOCH.checked_add(d)
     } else {
-        UNIX_EPOCH - Duration::from_millis(target.mtime_unix_ms.unsigned_abs())
-    };
-    if let Err(e) = f.set_modified(t) {
-        tracing::debug!("can't set the modification time: {e}");
+        UNIX_EPOCH.checked_sub(d)
+    }
+}
+
+fn set_times(f: &File, target: &TargetFile) {
+    match mtime_of(target.mtime_unix_ms) {
+        Some(t) => {
+            if let Err(e) = f.set_modified(t) {
+                tracing::debug!("can't set the modification time: {e}");
+            }
+        }
+        None => tracing::debug!(
+            ms = target.mtime_unix_ms,
+            "modification time out of range; left as is"
+        ),
     }
     #[cfg(unix)]
     if target.executable {
@@ -793,6 +807,44 @@ fn sync_dir(_dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn any_modification_time_is_safe() {
+        // Peers choose the time; extremes must not panic (Windows starts at 1601).
+        for ms in [
+            i64::MIN,
+            i64::MIN + 1,
+            -11_644_473_600_001,
+            -1,
+            0,
+            1,
+            i64::MAX,
+        ] {
+            let _ = mtime_of(ms);
+        }
+        assert_eq!(mtime_of(0), Some(UNIX_EPOCH));
+        assert_eq!(
+            mtime_of(1_700_000_000_000),
+            Some(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        );
+        let dir = std::env::temp_dir().join(format!("ld-mtime-{}", JobId::random()));
+        fs::create_dir_all(&dir).unwrap();
+        let f = File::create(dir.join("f")).unwrap();
+        for ms in [i64::MIN, i64::MAX] {
+            set_times(
+                &f,
+                &TargetFile {
+                    path: dir.join("f"),
+                    size: 0,
+                    mtime_unix_ms: ms,
+                    executable: false,
+                    existing: Existing::KeepBoth,
+                },
+            );
+        }
+        drop(f);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn numbered_names() {

@@ -43,6 +43,7 @@ Linux and macOS — with no cloud, no account, and no strangers.
 |---|---|
 | [Architecture](docs/architecture.md) | Layers, crates, data flow, FFI boundary |
 | [Security](docs/security.md) | Threat model, key derivation, handshake, limitations |
+| [Security review](docs/security-review.md) | Pre-1.0 review of handshake, paths and finalizing |
 | [Discovery](docs/discovery.md) | mDNS and broadcast announcements |
 | [Networks](docs/networks.md) | Discovery switch, interfaces, trusted networks |
 | [Transfers](docs/transfers.md) | Jobs, bundles, pair queues, performance |

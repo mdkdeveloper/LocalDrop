@@ -4,7 +4,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use localdrop_protocol::{MAX_COMPONENT_LEN, MAX_PATH_LEN};
+use localdrop_protocol::{MAX_COMPONENT_LEN, MAX_PATH_LEN, is_reserved_name};
 
 use crate::{INTERNAL_DIR, TEMP_EXT};
 
@@ -68,12 +68,7 @@ fn check_component(c: &str) -> Result<(), FsError> {
         // Windows drops these, so `a.` would mean `a`.
         return bad("trailing dot or space");
     }
-    let stem = c.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && stem.as_bytes()[3].is_ascii_digit());
-    if reserved {
+    if is_reserved_name(c) {
         return bad("reserved name");
     }
     if is_hidden_name(c) {
@@ -90,7 +85,9 @@ fn check_component(c: &str) -> Result<(), FsError> {
 ///   junction anywhere on the way is refused (listings show symlinks, requests never go
 ///   through them);
 /// - the deepest existing part is canonicalized and must still be under the canonical
-///   root (defence in depth, e.g. against a mount point swapped in).
+///   root (defence in depth, e.g. against a mount point swapped in), and its real names
+///   must not be hidden ones: on Windows a short 8.3 name (`LOCALD~1`) opens
+///   `.localdrop` without spelling it.
 ///
 /// The result may not exist yet (new folders, upload targets). `root` should be
 /// canonical.
@@ -117,8 +114,14 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, FsError> {
     }
     let real_root = fs::canonicalize(root)?;
     let real = fs::canonicalize(&existing)?;
-    if !real.starts_with(&real_root) {
+    let Ok(inside) = real.strip_prefix(&real_root) else {
         return Err(FsError::Denied("outside the share"));
+    };
+    if inside
+        .components()
+        .any(|c| is_hidden_name(&c.as_os_str().to_string_lossy()))
+    {
+        return Err(FsError::Denied("internal file"));
     }
     Ok(path)
 }
@@ -183,6 +186,47 @@ pub(crate) mod tests {
             assert!(denied(resolve(&root, bad)), "{bad:?} must be refused");
         }
         assert!(denied(resolve(&root, &"a/".repeat(600))));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The 8.3 short name of `path`'s last component, if the volume makes them.
+    #[cfg(windows)]
+    fn short_name(path: &Path) -> Option<String> {
+        let plain = path.display().to_string();
+        let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain);
+        // cmd has its own quoting rules: pass the line as it is.
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("cmd")
+            .raw_arg(format!("/C for %I in (\"{plain}\") do @echo %~snxI"))
+            .output()
+            .ok()?;
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        let long = path.file_name()?.to_string_lossy().into_owned();
+        (!name.is_empty() && !name.contains('"') && !name.eq_ignore_ascii_case(&long))
+            .then_some(name)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn short_names_dont_reach_internal_files() {
+        let root = tempdir();
+        fs::create_dir_all(root.join(".localdrop/backups")).unwrap();
+        fs::write(root.join(".a-long-name.jpg.ldpart"), b"x").unwrap();
+        let Some(internal) = short_name(&root.join(".localdrop")) else {
+            eprintln!("this volume makes no 8.3 names; nothing to test");
+            fs::remove_dir_all(root).unwrap();
+            return;
+        };
+        let temp = short_name(&root.join(".a-long-name.jpg.ldpart")).unwrap();
+        for bad in [
+            internal.clone(),
+            format!("{internal}/backups"),
+            format!("{internal}/backups/new"),
+            format!("{internal}/new"),
+            temp,
+        ] {
+            assert!(denied(resolve(&root, &bad)), "{bad:?} must be refused");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

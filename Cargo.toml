@@ -45,6 +45,8 @@ socket2 = { version = "0.6", features = ["all"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
+# Only to read the key out of a device certificate (the same crate rustls verifies with).
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["alloc"] }
 
 # Storage
 redb = "2"

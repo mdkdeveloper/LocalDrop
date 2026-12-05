@@ -43,20 +43,14 @@ pub fn device_certificate(
     Ok((cert.der().clone(), PrivateKeyDer::Pkcs8(der)))
 }
 
-/// The Ed25519 public key in a certificate, if it holds exactly one.
+/// The Ed25519 public key a certificate is for: its parsed `SubjectPublicKeyInfo` must be
+/// exactly an Ed25519 key, the same one rustls checks the TLS signature against.
 pub fn certificate_key(cert: &[u8]) -> Option<PublicKey> {
-    let mut found = None;
-    for i in 0..cert.len().saturating_sub(ED25519_SPKI_PREFIX.len() + 31) {
-        if cert[i..].starts_with(&ED25519_SPKI_PREFIX) {
-            if found.is_some() {
-                return None;
-            }
-            let start = i + ED25519_SPKI_PREFIX.len();
-            let key: [u8; 32] = cert[start..start + 32].try_into().ok()?;
-            found = Some(PublicKey(key));
-        }
-    }
-    found
+    let der = CertificateDer::from(cert);
+    let parsed = webpki::EndEntityCert::try_from(&der).ok()?;
+    let spki = parsed.subject_public_key_info();
+    let key = spki.as_ref().strip_prefix(&ED25519_SPKI_PREFIX)?;
+    Some(PublicKey(key.try_into().ok()?))
 }
 
 /// The crypto provider used everywhere (ring).
@@ -192,5 +186,28 @@ mod tests {
         let (cert, _) = device_certificate(&id).unwrap();
         assert_eq!(certificate_key(&cert), Some(id.public_key()));
         assert_eq!(certificate_key(b"not a certificate"), None);
+    }
+
+    #[test]
+    fn a_key_elsewhere_in_the_certificate_is_not_taken() {
+        // Another device's key in an extension or name must not become the identity;
+        // only the certificate's own public key counts.
+        let id = DeviceIdentity::generate();
+        let other = DeviceIdentity::generate();
+        let mut spki = ED25519_SPKI_PREFIX.to_vec();
+        spki.extend_from_slice(&other.public_key().0);
+        let pkcs8 = id.signing_key().to_pkcs8_der().unwrap();
+        let der = PrivatePkcs8KeyDer::from(pkcs8.as_bytes().to_vec());
+        let key_pair =
+            rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&der, &rcgen::PKCS_ED25519).unwrap();
+        let mut params = rcgen::CertificateParams::new(vec![SERVER_NAME.to_owned()]).unwrap();
+        params
+            .custom_extensions
+            .push(rcgen::CustomExtension::from_oid_content(
+                &[1, 3, 6, 1, 4, 1, 99999, 1],
+                spki,
+            ));
+        let cert = params.self_signed(&key_pair).unwrap();
+        assert_eq!(certificate_key(cert.der()), Some(id.public_key()));
     }
 }

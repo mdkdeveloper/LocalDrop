@@ -109,7 +109,11 @@ another member's id, which only causes a failed connection attempt.
    reinstalled device comes back under a new id as a new device.
 
 Implementation notes (M2): failed handshakes count per source IP; after 5 failures
-within a minute that address is refused before TLS until the minute is over. The
+within a minute that address is refused before TLS until the minute is over.
+Handshakes still running count as failures until they end, so at most 5 run at once
+per address and opening many connections together gives no more guesses. The device
+name in `Hello` is cleaned before it is shown (no control or text-direction
+characters, at most 64 characters). The
 endpoint only accepts connections from the subnets discovery runs on (trusted networks
 and adapters added by hand), so on an untrusted network nobody can even start a
 handshake, and with discovery off every connection is closed.
@@ -130,7 +134,9 @@ do with files. Rules (details in [shares.md](shares.md)):
   `delete ≠ Deny`; `ReplaceWithBackup` keeps old versions in a local backup area that
   peers can never read or delete.
 - Paths are resolved inside the share root after canonicalization; symlinks are not
-  followed out of the root; `.localdrop/` is never addressable.
+  followed out of the root; `.localdrop/` and `*.ldpart` are never addressable, also
+  not through another spelling of their name (a Windows 8.3 short name like
+  `LOCALD~1`): the real names after canonicalization are checked too.
 
 Because all members share one password, a leaked password gives the attacker the
 permissions of `AllMembers` entries. Sensitive shares should use a `Devices` audience.
@@ -139,7 +145,9 @@ permissions of `AllMembers` entries. Sensitive shares should use a `Devices` aud
 
 - File names and paths from peers are sanitized (`localdrop_protocol::sanitize_file_name`)
   and resolved inside the destination root: no absolute paths, no `..`, no reserved
-  Windows names or invalid characters.
+  Windows names (`CON`, `CONIN$`, `COM1`, `COM¹`, ...) or invalid characters. An offer
+  naming `.localdrop` or a `*.ldpart` file is refused, and sending a folder leaves those
+  out.
 - Data is written into a hidden `.<name>.ldpart` next to the target (exclusive create)
   and renamed into place only after the hash matches the sender's trailer and the data is
   flushed ([receiving.md](receiving.md)).

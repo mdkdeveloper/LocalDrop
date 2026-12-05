@@ -2088,8 +2088,14 @@ fn validate(o: &Offer) -> std::result::Result<(), &'static str> {
         if e.index as usize != i {
             return Err("manifest indices are not dense");
         }
-        if check_path_len(&e.path).is_err() || sanitize_file_name(&e.path).is_none() {
+        let Some(parts) = sanitize_file_name(&e.path).filter(|_| check_path_len(&e.path).is_ok())
+        else {
             return Err("bad path");
+        };
+        // Our senders never offer these; a file placed under `.localdrop` would land
+        // among a share's backups and trash.
+        if parts.iter().any(|p| localdrop_fs::path::is_hidden_name(p)) {
+            return Err("internal file name");
         }
         if e.kind == EntryKind::Symlink {
             return Err("symlinks are never sent");
@@ -2338,6 +2344,34 @@ pub(crate) mod tests {
     use super::*;
     use crate::connections::tests::{next, node, port};
     use crate::manifest;
+
+    #[test]
+    fn offers_with_internal_names_are_refused() {
+        let offer = |path: &str| Offer {
+            name: "x".into(),
+            destination: Destination::Inbox,
+            total_files: 1,
+            total_bytes: 1,
+            deferred: false,
+            entries: vec![ManifestEntry {
+                index: 0,
+                path: path.into(),
+                kind: EntryKind::File,
+                size: 1,
+                mtime_unix_ms: 0,
+                executable: false,
+            }],
+        };
+        assert_eq!(validate(&offer("a/b.jpg")), Ok(()));
+        for bad in [
+            ".localdrop/backups/x",
+            "a/.LocalDrop/x",
+            "a/.b.jpg.ldpart",
+            "../..",
+        ] {
+            assert!(validate(&offer(bad)).is_err(), "{bad}");
+        }
+    }
 
     /// Two connected nodes; B receives into a temporary inbox.
     pub(crate) async fn pair() -> (
