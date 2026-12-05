@@ -21,6 +21,8 @@ const REDIAL_AFTER: Duration = Duration::from_secs(10);
 /// change) wait longer: every attempt costs it one of the few tries the other side allows
 /// per minute.
 const REDIAL_AFTER_AUTH_FAILED: Duration = Duration::from_secs(120);
+/// A device with another protocol version won't connect until one side is updated.
+const REDIAL_AFTER_INCOMPATIBLE: Duration = Duration::from_secs(600);
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -176,12 +178,17 @@ impl Shared {
                     return;
                 }
                 Err(Error::AlreadyConnected(_)) => return,
-                Err(Error::AuthFailed) => {
+                Err(e @ (Error::AuthFailed | Error::IncompatibleVersion { .. })) => {
                     // Back off: `maybe_dial` waits until REDIAL_AFTER has passed since
                     // this (future) instant.
-                    let until = Instant::now() + REDIAL_AFTER_AUTH_FAILED - REDIAL_AFTER;
+                    let wait = if matches!(e, Error::AuthFailed) {
+                        REDIAL_AFTER_AUTH_FAILED
+                    } else {
+                        REDIAL_AFTER_INCOMPATIBLE
+                    };
+                    let until = Instant::now() + wait - REDIAL_AFTER;
                     self.dialing.lock().expect("poisoned").insert(device, until);
-                    self.on_connect_error(Some(device), addr, Error::AuthFailed);
+                    self.on_connect_error(Some(device), addr, e);
                     return;
                 }
                 Err(e) => {
@@ -209,6 +216,10 @@ impl Shared {
             }
             // The device kept the connection we already have to it.
             Err(Error::AlreadyConnected(id)) if self.is_connected(&id) => Ok(id),
+            Err(Error::IncompatibleVersion { theirs, device }) => {
+                self.on_connect_error(None, addr, Error::IncompatibleVersion { theirs, device });
+                Err(Error::IncompatibleVersion { theirs, device })
+            }
             Err(e) => Err(e),
         }
     }
@@ -243,6 +254,31 @@ impl Shared {
             }
             Error::AuthFailed => {
                 tracing::warn!(%addr, "handshake failed: not in this group");
+            }
+            Error::IncompatibleVersion { theirs, device } => {
+                let ours = self.endpoint().map_or(0, |ep| ep.protocol_version());
+                tracing::warn!(?device, %addr, theirs, ours, "refused: another protocol version");
+                let Some(device) = device.or(expected) else {
+                    return;
+                };
+                if !self
+                    .version_reported
+                    .lock()
+                    .expect("poisoned")
+                    .insert((device, theirs))
+                {
+                    return;
+                }
+                let name = self.store.device(&device).ok().flatten().map_or_else(
+                    || format!("Device {}", &device.to_string()[..8]),
+                    |d| d.name,
+                );
+                self.emit(NodeEvent::VersionMismatch {
+                    device,
+                    name,
+                    theirs,
+                    ours,
+                });
             }
             e => tracing::debug!(?expected, %addr, "connection failed: {e}"),
         }
@@ -507,6 +543,47 @@ pub(crate) mod tests {
                 .await
                 .is_err()
         );
+        a.stop().await;
+        b.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn another_protocol_version_is_reported_once_on_both_sides() {
+        let (a, mut ea) = node("pw", "Laptop");
+        let (b, mut eb) = node("pw", "Desk PC");
+        a.start().await;
+        b.start().await;
+        let ours = a.endpoint().unwrap().protocol_version();
+        b.endpoint().unwrap().set_protocol_version(ours + 1);
+        let addr = format!("127.0.0.1:{}", port(&a));
+
+        let err = b.connect_address(&addr).await.unwrap_err();
+        assert!(
+            matches!(err, Error::IncompatibleVersion { theirs, .. } if theirs == ours),
+            "{err:?}"
+        );
+        let e = next(&mut eb, |e| matches!(e, NodeEvent::VersionMismatch { .. })).await;
+        assert!(
+            matches!(&e, NodeEvent::VersionMismatch { device, theirs, ours: o, .. }
+                if *device == a.device_id && *theirs == ours && *o == ours + 1),
+            "{e:?}"
+        );
+        let e = next(&mut ea, |e| matches!(e, NodeEvent::VersionMismatch { .. })).await;
+        assert!(
+            matches!(&e, NodeEvent::VersionMismatch { device, name, theirs, ours: o }
+                if *device == b.device_id && name.starts_with("Device ")
+                    && *theirs == ours + 1 && *o == ours),
+            "{e:?}"
+        );
+
+        // Trying again doesn't report it again.
+        b.connect_address(&addr).await.unwrap_err();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !std::iter::from_fn(|| eb.try_recv().ok())
+                .any(|e| matches!(e, NodeEvent::VersionMismatch { .. }))
+        );
+        assert!(!a.is_connected(&b.device_id));
         a.stop().await;
         b.stop().await;
     }

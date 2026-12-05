@@ -1,10 +1,12 @@
 //! QUIC endpoint: one UDP socket for incoming and outgoing connections.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use localdrop_core::{DeviceId, DeviceIdentity, Error, GroupKey, PublicKey, Result};
+use localdrop_protocol::PROTOCOL_VERSION;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::{IdleTimeout, TransportConfig, VarInt};
 
@@ -37,6 +39,15 @@ pub(crate) struct Local {
     pub name: Mutex<String>,
     limiter: Mutex<RateLimiter>,
     allow: RwLock<Option<AllowFn>>,
+    /// [`PROTOCOL_VERSION`], except in tests of a version mismatch.
+    version: AtomicU16,
+}
+
+impl Local {
+    /// The protocol version sent and expected in `Hello`.
+    pub fn version(&self) -> u16 {
+        self.version.load(Ordering::Relaxed)
+    }
 }
 
 /// A QUIC endpoint that accepts and opens authenticated [`Session`]s.
@@ -121,6 +132,7 @@ impl Endpoint {
                 name: Mutex::new(device_name.into()),
                 limiter: Mutex::new(RateLimiter::new()),
                 allow: RwLock::new(None),
+                version: AtomicU16::new(PROTOCOL_VERSION),
             }),
         })
     }
@@ -139,6 +151,18 @@ impl Endpoint {
     /// Existing sessions are not affected; close them if they must re-authenticate.
     pub fn set_key(&self, key: GroupKey) {
         *self.local.key.lock().expect("poisoned") = key;
+    }
+
+    /// The protocol version this endpoint speaks.
+    pub fn protocol_version(&self) -> u16 {
+        self.local.version()
+    }
+
+    /// Speaks another protocol version on new connections, so tests can play an older
+    /// or newer build.
+    #[doc(hidden)]
+    pub fn set_protocol_version(&self, version: u16) {
+        self.local.version.store(version, Ordering::Relaxed);
     }
 
     /// Changes the name sent in `Hello` on new connections.

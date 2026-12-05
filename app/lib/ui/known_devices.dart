@@ -343,8 +343,11 @@ class DeviceDetails extends StatelessWidget {
 /// it shows up as a new device. A mismatch therefore means someone in the group claimed
 /// to be this device, or a stale address now answers as another one. There is no
 /// "trust the new key"; the choices are keep it blocked, or forget the old device.
-Future<void> showKeyMismatch(BuildContext context, KeyMismatch m) {
-  final body = KeyMismatchBody(m);
+Future<void> showKeyMismatch(BuildContext context, KeyMismatch m) =>
+    _showPanel(context, KeyMismatchBody(m));
+
+/// A dialog on wide screens, a bottom sheet on phones.
+Future<void> _showPanel(BuildContext context, Widget body) {
   if (isWide(context)) {
     return showDialog(
       context: context,
@@ -445,6 +448,81 @@ class KeyMismatchBody extends StatelessWidget {
           keep,
           if (known) ...[const SizedBox(height: 8), forget],
         ],
+      ],
+    );
+  }
+}
+
+/// A group member speaks another protocol version (docs/protocol.md#versioning): the
+/// two can't connect until the older LocalDrop is updated.
+Future<void> showVersionMismatch(BuildContext context, VersionMismatch v) =>
+    _showPanel(context, VersionMismatchBody(v));
+
+class VersionMismatchBody extends StatelessWidget {
+  const VersionMismatchBody(this.v, {super.key});
+  final VersionMismatch v;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final t = Theme.of(context).textTheme;
+    final c = context.ld;
+    final ok = FilledButton(
+      key: const Key('version-ok'),
+      onPressed: () {
+        s.dismissVersionMismatch(v.device);
+        Navigator.of(context).pop();
+      },
+      child: const Text('OK'),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: c.surface2,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(Icons.system_update_outlined, color: c.warning),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    v.theirsIsOlder
+                        ? 'Update LocalDrop on ${v.name}'
+                        : 'Update LocalDrop on this device',
+                    style: t.titleLarge,
+                  ),
+                  Text('Can’t connect to ${v.name}', style: t.bodySmall),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Text(
+          v.theirsIsOlder
+              ? '${v.name} runs an older LocalDrop that this version can’t talk to. '
+                    'Update LocalDrop on ${v.name}; it connects again on its own.'
+              : '${v.name} runs a newer LocalDrop that this version can’t talk to. '
+                    'Update LocalDrop here; it connects again on its own.',
+          style: t.bodyMedium?.copyWith(color: c.mute),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Protocol ${v.theirs} on ${v.name}, ${v.ours} here.',
+          style: t.bodySmall,
+        ),
+        const SizedBox(height: 20),
+        if (isWide(context)) Row(children: [const Spacer(), ok]) else ok,
       ],
     );
   }

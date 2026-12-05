@@ -1584,6 +1584,19 @@ fn print_event(node: &Node, ev: &NodeEvent) {
         NodeEvent::KeyMismatch { device, name } => {
             println!("{t} {name} ({device}) presented a different key and was refused")
         }
+        NodeEvent::VersionMismatch {
+            device,
+            name,
+            theirs,
+            ours,
+        } => {
+            let which = if *theirs < *ours {
+                format!("update LocalDrop on {name}")
+            } else {
+                "update LocalDrop here".to_owned()
+            };
+            println!("{t} {name} ({device}) speaks protocol {theirs}, this device {ours}: {which}")
+        }
         NodeEvent::PeerOffline { device } => println!("{t} lost {device}"),
         NodeEvent::JobAdded { job } if job.direction == Direction::Incoming => println!(
             "{t} receiving “{}” from {}: {} file(s), {}",

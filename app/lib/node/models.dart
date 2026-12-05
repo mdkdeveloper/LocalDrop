@@ -397,6 +397,19 @@ class KeyMismatch extends NodeEvent {
   final String name;
 }
 
+/// A group member speaks another protocol version; they can't connect until the
+/// older LocalDrop is updated.
+class VersionMismatch extends NodeEvent {
+  const VersionMismatch(this.device, this.name, this.theirs, this.ours);
+  final String device;
+  final String name;
+  final int theirs;
+  final int ours;
+
+  /// The other device runs the older LocalDrop (else this one does).
+  bool get theirsIsOlder => theirs < ours;
+}
+
 class JobAdded extends NodeEvent {
   const JobAdded(this.job);
   final JobView job;

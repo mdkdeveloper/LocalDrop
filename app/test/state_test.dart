@@ -6,6 +6,7 @@ import 'package:localdrop/node/models.dart';
 import 'package:localdrop/state/app_state.dart';
 import 'package:localdrop/ui/format.dart';
 import 'package:localdrop/ui/join_screen.dart';
+import 'package:localdrop/ui/passphrase_words.dart';
 
 Future<AppState> joined() async {
   final s = AppState(FakeNode(speed: 0));
@@ -127,8 +128,11 @@ void main() {
       expect(passwordProblem('sunny1'), contains('6 characters'));
       expect(passwordProblem('0123456789'), isNull);
       final p = generatePassphrase(Random(1));
-      expect(p.split('-'), hasLength(4));
+      // One word of the list is "yo-yo".
+      expect(p.split('-').length, greaterThanOrEqualTo(passphraseLength));
       expect(passwordProblem(p), isNull);
+      expect(passphraseWords.toSet(), hasLength(1296));
+      expect(generatePassphrase(Random(2)), isNot(p));
     });
   });
 }

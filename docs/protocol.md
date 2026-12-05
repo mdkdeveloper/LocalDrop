@@ -196,8 +196,13 @@ Name collisions caused by sanitizing (e.g. `a:b` and `ab`) are handled like conf
 
 ## Versioning
 
-- `PROTOCOL_VERSION` in `Hello`; peers with different major versions refuse to connect
-  and the UI asks to update.
+- `PROTOCOL_VERSION` in `Hello`; peers with different versions refuse to connect (close
+  code 2, the reason carries the closer's version). The node reports it once per device
+  and version (`NodeEvent::VersionMismatch`), dials that device only every 10 minutes,
+  and the app asks to update the side with the older version.
+- So that a mismatch can be told from anything else, every version keeps the ALPN
+  `localdrop/1`, the membership handshake and `Hello` as the first message on the
+  control stream with this layout; a new version changes what comes after `Hello`.
 - `capabilities` (bit set) allows optional features without a version bump.
 - Announcement format and key derivation are versioned separately (announcement byte 4,
   `v1` in HKDF labels).
