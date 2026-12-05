@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LocalDrop
+GenericName=File exchange
+Comment=Send files and sync folders between your devices on the local network
+Exec=localdrop
+Icon=dev.localdrop.localdrop
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+Keywords=share;send;sync;transfer;files;
+StartupWMClass=dev.localdrop.localdrop

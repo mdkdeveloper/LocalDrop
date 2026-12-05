@@ -84,6 +84,7 @@ lib/
 android/app/src/main/kotlin/  LocalDropApp (keeps the engine), MainActivity, AndroidBridge, TransferService,
                               WifiWatcher (binding, Wi-Fi name), FileKey (Keystore-wrapped key)
 assets/tray.png        tray icon (and @2x)
+linux/packaging        Linux app icon (hicolor sizes) and .desktop entry
   theme/
     tokens.g.dart      colour tokens, GENERATED from ../design/tokens.json
     theme.dart         ThemeData from the tokens; `context.ld.accent`
