@@ -16,8 +16,8 @@ pub mod names;
 pub use codec::{MAX_FRAME_LEN, decode_frame, encode_frame};
 pub use limits::{
     BUNDLE_MAX_FILES, BUNDLE_TARGET, DIR_PAGE_LEN, LARGE_FILE_THRESHOLD, MAX_COMPONENT_LEN,
-    MAX_MANIFEST_ENTRIES, MAX_PATH_LEN, SEGMENT_LEN, check_path_len, content_hash, manifest_chunks,
-    segment_count,
+    MAX_DEVICE_NAME_CHARS, MAX_MANIFEST_ENTRIES, MAX_PATH_LEN, SEGMENT_LEN, check_path_len,
+    content_hash, manifest_chunks, segment_count,
 };
 pub use messages::{
     Capabilities, Conflict, ConflictMode, ControlMessage, Cursor, DeleteMode, Destination,
@@ -26,4 +26,4 @@ pub use messages::{
     Request, Response, ResumePoint, SearchHit, SegmentTrailer, ShareInfo, SkipReason, StatEntry,
     UnitHeader, UnitKind,
 };
-pub use names::sanitize_file_name;
+pub use names::{clean_device_name, is_reserved_name, sanitize_file_name};

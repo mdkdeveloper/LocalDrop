@@ -89,6 +89,10 @@ fn walk(path: &Path, rel: &str, out: &mut Vec<JobEntry>) -> Result<()> {
         children.sort_by_key(|c| c.file_name());
         for child in children {
             let child_name = child.file_name().to_string_lossy().into_owned();
+            // A share's own folder (backups, trash) and unfinished downloads stay here.
+            if localdrop_fs::path::is_hidden_name(&child_name) {
+                continue;
+            }
             walk(&child.path(), &format!("{rel}/{child_name}"), out)?;
         }
     }
@@ -214,6 +218,10 @@ pub(crate) mod tests {
         fs::write(root.join("Holiday/day 1/a.jpg"), b"aaaa").unwrap();
         fs::write(root.join("Holiday/b.jpg"), b"bb").unwrap();
         fs::write(root.join("notes.txt"), b"n").unwrap();
+        // A shared folder's backups and a download in progress are never sent.
+        fs::create_dir_all(root.join("Holiday/.localdrop/backups")).unwrap();
+        fs::write(root.join("Holiday/.localdrop/backups/old.jpg"), b"old").unwrap();
+        fs::write(root.join("Holiday/.c.jpg.ldpart"), b"part").unwrap();
 
         let s = scan(&[root.join("Holiday"), root.join("notes.txt")]).unwrap();
         assert_eq!(s.name, "Holiday and 1 more");

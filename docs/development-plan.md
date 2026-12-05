@@ -248,7 +248,11 @@ Split into:
   workflow that builds them on a `v*` tag into a draft GitHub release
   ([release.md](release.md)). macOS, Linux and TestFlight packages need those systems
   and wait for them; code signing for Windows needs a certificate.
-- **Release c — security review** of handshake, path resolution and file finalizing.
+- **Release c — security review** (done) of handshake, path resolution and file
+  finalizing ([security-review.md](security-review.md)): four issues fixed (8.3 short
+  names reached `.localdrop`, simultaneous handshakes got around the rate limit, extreme
+  modification times failed receiving on Windows, folders were sent with their
+  `.localdrop`), plus hardening.
 
 ## Platform spikes (run early, in parallel with M1–M2)
 

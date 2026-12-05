@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use localdrop_core::{DeviceId, Error, PublicKey, Result};
-use localdrop_protocol::{Capabilities, ControlMessage, MAX_FRAME_LEN, decode_frame, encode_frame};
+use localdrop_protocol::{
+    Capabilities, ControlMessage, MAX_FRAME_LEN, clean_device_name, decode_frame, encode_frame,
+};
 use quinn::{ConnectionError, RecvStream, SendStream};
 use tokio::sync::{mpsc, oneshot};
 
@@ -401,7 +403,7 @@ async fn establish_inner(
         peer: PeerInfo {
             device_id: actual,
             public_key: theirs,
-            name: device_name,
+            name: clean_device_name(&device_name),
             capabilities,
             addr: conn.remote_address(),
         },

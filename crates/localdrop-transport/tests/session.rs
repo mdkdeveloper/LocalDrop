@@ -155,6 +155,33 @@ async fn repeated_failures_are_rate_limited() {
 }
 
 #[tokio::test]
+async fn guesses_at_the_same_time_are_rate_limited_too() {
+    // Many connections opened together must not get more than MAX_FAILURES guesses.
+    let (server, _) = endpoint("right", "Desk PC");
+    let _accepted = serve(&server);
+    let addr = server.local_addr().unwrap();
+    let tries = 4 * MAX_FAILURES as usize;
+    let mut guesses = Vec::new();
+    for _ in 0..tries {
+        let (client, _) = endpoint("wrong", "Laptop");
+        guesses.push(tokio::spawn(async move {
+            client.connect(addr, None).await.unwrap_err()
+        }));
+    }
+    let mut checked = 0;
+    for g in guesses {
+        if matches!(g.await.unwrap(), Error::AuthFailed) {
+            checked += 1;
+        }
+    }
+    assert!(
+        checked <= MAX_FAILURES as usize,
+        "{checked} of {tries} guesses were checked"
+    );
+    assert!(checked > 0);
+}
+
+#[tokio::test]
 async fn addresses_outside_the_allow_list_are_refused() {
     let (server, _) = endpoint("pw", "Desk PC");
     server.set_allow(|ip| !ip.is_loopback());

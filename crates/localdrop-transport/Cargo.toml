@@ -13,6 +13,7 @@ localdrop-protocol.workspace = true
 quinn.workspace = true
 rustls.workspace = true
 rcgen.workspace = true
+webpki.workspace = true
 ed25519-dalek.workspace = true
 spake2.workspace = true
 hmac.workspace = true

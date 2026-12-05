@@ -28,16 +28,67 @@ fn sanitize_component(part: &str) -> Option<String> {
     if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         return None;
     }
-    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && stem.as_bytes()[3].is_ascii_digit());
-    Some(if reserved {
+    Some(if is_reserved_name(&cleaned) {
         format!("_{cleaned}")
     } else {
         cleaned
     })
+}
+
+/// A device name from a peer, fit to show: no control or text-direction characters
+/// (which could make one name look like another), trimmed, at most
+/// [`MAX_DEVICE_NAME_CHARS`](crate::MAX_DEVICE_NAME_CHARS) characters, and
+/// `"Unnamed device"` if nothing is left.
+pub fn clean_device_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .collect();
+    let cut: String = cleaned
+        .trim()
+        .chars()
+        .take(crate::MAX_DEVICE_NAME_CHARS)
+        .collect();
+    match cut.trim_end() {
+        "" => "Unnamed device".to_owned(),
+        s => s.to_owned(),
+    }
+}
+
+/// Whether Windows treats `name` as a device rather than a file, with or without an
+/// extension: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0`–`COM9` and
+/// `LPT0`–`LPT9` (also with the superscript digits `¹ ² ³`). Trailing spaces before the
+/// extension don't help (`NUL .txt` is a device too).
+pub fn is_reserved_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let Some(digit) = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+    else {
+        return false;
+    };
+    let mut chars = digit.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some('0'..='9' | '¹' | '²' | '³'), None)
+    )
 }
 
 #[cfg(test)]
@@ -62,6 +113,31 @@ mod tests {
         assert_eq!(sanitize_file_name("a:b?.txt").unwrap(), ["ab.txt"]);
         assert_eq!(sanitize_file_name("CON.txt").unwrap(), ["_CON.txt"]);
         assert_eq!(sanitize_file_name("name. ").unwrap(), ["name"]);
+        for device in [
+            "conin$",
+            "CONOUT$.log",
+            "COM¹",
+            "lpt³.txt",
+            "NUL .txt",
+            "com0",
+        ] {
+            assert_eq!(
+                sanitize_file_name(device).unwrap(),
+                [format!("_{device}")],
+                "{device}"
+            );
+        }
+        for fine in ["COM10", "console.txt", "LPT", "nul-points", "COMa"] {
+            assert_eq!(sanitize_file_name(fine).unwrap(), [fine], "{fine}");
+        }
+    }
+
+    #[test]
+    fn device_names_are_cleaned() {
+        assert_eq!(clean_device_name("  Desk PC \n"), "Desk PC");
+        assert_eq!(clean_device_name("Desk\u{202E}CP"), "DeskCP");
+        assert_eq!(clean_device_name("\u{0}\u{2066}"), "Unnamed device");
+        assert_eq!(clean_device_name(&"й".repeat(500)).chars().count(), 64);
     }
 
     #[test]

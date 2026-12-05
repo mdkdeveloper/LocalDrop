@@ -21,6 +21,8 @@ pub const MAX_MANIFEST_ENTRIES: u32 = 1_000_000;
 pub const MAX_PATH_LEN: usize = 1024;
 /// Maximum length of one path component in bytes (UTF-8).
 pub const MAX_COMPONENT_LEN: usize = 255;
+/// Device names from peers are cut to this many characters.
+pub const MAX_DEVICE_NAME_CHARS: usize = 64;
 /// Maximum entries in one directory page.
 pub const DIR_PAGE_LEN: usize = 1000;
 /// Encoded-size budget for one manifest chunk, well below `MAX_FRAME_LEN`.

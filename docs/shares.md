@@ -107,7 +107,9 @@ re-checked on delivery).
 - Symlinks/junctions are not followed out of `root`; symlinks are listed as such but not
   traversed.
 - The internal `.localdrop/` folder (backups, app trash) and in-flight `*.ldpart` temp
-  files are hidden from listings and cannot be targeted.
+  files are hidden from listings and cannot be targeted, under any spelling: the real
+  names of the existing part of a path are checked after canonicalization, which also
+  catches Windows 8.3 short names (`LOCALD~1`).
 
 ## Conflicts
 

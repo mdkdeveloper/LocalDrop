@@ -12,7 +12,7 @@ use quinn::{IdleTimeout, TransportConfig, VarInt};
 
 use crate::cert::{DeviceCertVerifier, SERVER_NAME, device_certificate, provider};
 use crate::handshake::Role;
-use crate::limit::RateLimiter;
+use crate::limit::{Outcome, RateLimiter};
 use crate::session::{self, Session};
 
 /// ALPN of protocol v1.
@@ -210,20 +210,23 @@ impl Endpoint {
                 .expect("poisoned")
                 .as_ref()
                 .is_none_or(|f| f(ip));
-            let limited = !self
-                .local
-                .limiter
-                .lock()
-                .expect("poisoned")
-                .allowed(ip, Instant::now());
+            // Counted as running from here (Incoming's Drop ends it if it isn't used).
+            let limited = allowed
+                && !self
+                    .local
+                    .limiter
+                    .lock()
+                    .expect("poisoned")
+                    .start(ip, Instant::now());
             if !allowed || limited {
                 tracing::debug!(%ip, allowed, limited, "refused connection");
                 incoming.refuse();
                 continue;
             }
             return Some(Incoming {
-                incoming,
+                incoming: Some(incoming),
                 local: self.local.clone(),
+                ip,
             });
         }
     }
@@ -239,26 +242,56 @@ impl Endpoint {
     }
 }
 
-/// A connection attempt that passed the address checks.
+/// A connection attempt that passed the address checks. Until it is established or
+/// dropped it counts as a running handshake of its address (see [`crate::limit`]).
 pub struct Incoming {
-    incoming: quinn::Incoming,
+    /// `None` once [`Incoming::establish`] took it.
+    incoming: Option<quinn::Incoming>,
     local: Arc<Local>,
+    ip: IpAddr,
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        if self.incoming.is_some() {
+            self.end(Outcome::Other);
+        }
+    }
 }
 
 impl Incoming {
     /// Where it comes from.
     pub fn remote_address(&self) -> SocketAddr {
-        self.incoming.remote_address()
+        self.incoming
+            .as_ref()
+            .map_or(SocketAddr::new(self.ip, 0), quinn::Incoming::remote_address)
+    }
+
+    fn end(&self, outcome: Outcome) {
+        self.local
+            .limiter
+            .lock()
+            .expect("poisoned")
+            .end(self.ip, outcome, Instant::now());
     }
 
     /// Runs TLS, the membership handshake and `Hello`. Failed handshakes count towards
     /// the rate limit of the source address.
-    pub async fn establish(self) -> Result<Arc<Session>> {
-        let ip = self.incoming.remote_address().ip();
+    pub async fn establish(mut self) -> Result<Arc<Session>> {
+        let Some(incoming) = self.incoming.take() else {
+            return Err(Error::InvalidState);
+        };
         let local = self.local.clone();
+        // Ends the attempt even if this future is dropped half-way.
+        struct Running<'a>(&'a Incoming, Option<Outcome>);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.end(self.1.unwrap_or(Outcome::Other));
+            }
+        }
+        let mut running = Running(&self, None);
         let r = tokio::time::timeout(HANDSHAKE_TIMEOUT, async move {
-            let conn = self
-                .incoming
+            let conn = incoming
                 .accept()
                 .map_err(session::conn_err)?
                 .await
@@ -267,12 +300,12 @@ impl Incoming {
         })
         .await
         .unwrap_or(Err(Error::Timeout));
-        let mut limiter = self.local.limiter.lock().expect("poisoned");
-        match &r {
-            Ok(_) => limiter.succeeded(ip),
-            Err(Error::AuthFailed) => limiter.failed(ip, Instant::now()),
-            Err(_) => {}
-        }
+        running.1 = Some(match &r {
+            Ok(_) => Outcome::Succeeded,
+            Err(Error::AuthFailed) => Outcome::Failed,
+            Err(_) => Outcome::Other,
+        });
+        drop(running);
         r
     }
 }
