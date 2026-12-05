@@ -20,6 +20,7 @@ mod manifest;
 mod network;
 mod outbox;
 mod requests;
+mod sealed;
 pub mod settings;
 mod transfers;
 mod uploads;
@@ -40,6 +41,7 @@ use localdrop_core::{
     AcceptPolicy, DeviceId, DeviceIdentity, Error, GroupConfig, GroupKey, JobId, Result, ShareId,
 };
 pub use localdrop_discovery::NetworkKey;
+pub use localdrop_discovery::net::set_wifi_name;
 pub use localdrop_fs::{
     Audience, ConflictPolicy, PermissionOverrides, Permissions, Restored, Retention, SetKind, Share,
 };
@@ -834,6 +836,13 @@ impl Node {
                 },
             })
             .collect())
+    }
+
+    /// Where the finished files of an incoming job landed (Android indexes them in
+    /// MediaStore, so gallery and file apps see them).
+    pub fn received_paths(&self, id: JobId) -> Result<Vec<PathBuf>> {
+        let st = self.store.receiver_state(&id)?.ok_or(Error::NotFound)?;
+        Ok(st.done.into_values().collect())
     }
 
     /// Answers an incoming request (accept policy `Ask`). With `always`, later jobs from

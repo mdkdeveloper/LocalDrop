@@ -33,6 +33,7 @@ Future<void> main(List<String> args) async {
     node = FakeNode(speed: speed);
   } else {
     await RustNode.init();
+    if (android != null) RustNode.setFileKey(android.fileKey);
     node = RustNode(
       home: home.isNotEmpty ? home : android?.home,
       defaultInbox: android?.inbox,
@@ -49,7 +50,12 @@ Future<void> main(List<String> args) async {
   );
   await state.restore();
   runApp(LocalDropApp(state: state));
-  if (android != null) await AndroidShell.start(state);
+  if (android != null) {
+    await AndroidShell.start(
+      state,
+      wifiName: kind == 'fake' ? (_) {} : RustNode.setWifiName,
+    );
+  }
   if (desktop) {
     final shell = await DesktopShell.start(state);
     if (args.contains(hiddenArg)) {

@@ -1,8 +1,7 @@
 import 'package:permission_handler/permission_handler.dart';
 
 /// The runtime permissions the `perms` screen asks for (docs/platforms.md#mobile-first-run).
-/// *Wi-Fi name* (location) joins them with the Wi-Fi network callback (M6c2).
-enum PermKind { nearby, notifications, background }
+enum PermKind { nearby, notifications, background, wifiName }
 
 /// Asks the system; replaced by a fake in tests.
 abstract class Permissions {
@@ -25,6 +24,8 @@ class SystemPermissions implements Permissions {
     PermKind.nearby => sdk >= 33 ? Permission.nearbyWifiDevices : null,
     PermKind.notifications => Permission.notification,
     PermKind.background => Permission.ignoreBatteryOptimizations,
+    // Android shows the Wi-Fi name only to apps with the precise location permission.
+    PermKind.wifiName => Permission.locationWhenInUse,
   };
 
   @override

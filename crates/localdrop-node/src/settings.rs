@@ -399,6 +399,13 @@ impl StateDir {
         self.with_secret_store(std::sync::Arc::new(store))
     }
 
+    /// Keeps the keys in `<name>.sealed` files encrypted with `key`, which the app holds
+    /// wrapped by the Android Keystore. Key files from before are moved in on first use.
+    pub fn with_sealed_keys(self, key: &[u8; 32]) -> Self {
+        let store = crate::sealed::SealedFiles::new(&self.root, key);
+        self.with_secret_store(std::sync::Arc::new(store))
+    }
+
     /// Whether the keys are kept in a secret store (`false`: files, or the store failed
     /// and the keys fell back to files).
     pub fn keys_in_store(&self) -> bool {
@@ -565,7 +572,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     write_atomic(path, bytes, true)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
     let tmp = path.with_extension("tmp");
     {
         let mut opts = std::fs::OpenOptions::new();
@@ -727,6 +734,33 @@ mod tests {
         d.save_key(&key).unwrap();
         assert!(d.path().join(GROUP).exists());
         assert!(!d.keys_in_store());
+        std::fs::remove_dir_all(d.path()).unwrap();
+    }
+
+    #[test]
+    fn sealed_keys_replace_the_key_files() {
+        let files = dir();
+        let joined = files
+            .init(
+                "home",
+                "pw",
+                |g| Settings::new("x", g.name()),
+                KdfParams::INSECURE_TEST,
+            )
+            .unwrap();
+        let d = StateDir::new(files.path()).with_sealed_keys(&[3; 32]);
+        let loaded = d.load().unwrap();
+        assert_eq!(loaded.identity.device_id(), joined.identity.device_id());
+        assert!(d.keys_in_store());
+        assert!(d.path().join("group.key.sealed").exists());
+        assert!(!d.path().join(GROUP).exists());
+        // Another file key can't read them.
+        assert!(
+            StateDir::new(files.path())
+                .with_sealed_keys(&[4; 32])
+                .load()
+                .is_err()
+        );
         std::fs::remove_dir_all(d.path()).unwrap();
     }
 

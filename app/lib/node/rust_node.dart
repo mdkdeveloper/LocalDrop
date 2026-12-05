@@ -29,6 +29,13 @@ class RustNode implements NodeClient {
   /// Loads the native library. Call once before creating a [RustNode].
   static Future<void> init() => RustLib.init();
 
+  /// Android: the Keystore-wrapped key that seals the device and group keys. Before
+  /// anything opens the state folder.
+  static void setFileKey(List<int> key) => rs.setFileKey(key: key);
+
+  /// Android: the Wi-Fi name the phone is on (`null`: unknown).
+  static void setWifiName(String? name) => rs.setWifiName(name: name);
+
   rs.LdNode get _n => _node ?? (throw StateError('Not in a group yet'));
 
   @override
@@ -111,6 +118,10 @@ class RustNode implements NodeClient {
   @override
   Future<String> send(String device, List<String> paths) =>
       _guard(() => _n.send(device: device, paths: paths));
+
+  @override
+  Future<List<String>> receivedPaths(String id) async =>
+      _sync(() => _n.receivedPaths(id: id));
 
   @override
   Future<List<JobFile>> jobFiles(String id) async =>

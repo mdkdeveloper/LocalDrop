@@ -5,6 +5,7 @@ import 'state/app_state.dart';
 import 'theme/theme.dart';
 import 'ui/join_screen.dart';
 import 'ui/perms_screen.dart';
+import 'ui/share_screen.dart';
 import 'ui/shell.dart';
 
 /// Makes [AppState] available to every widget and rebuilds dependents on change.
@@ -50,6 +51,7 @@ class LocalDropApp extends StatelessWidget {
             if (s.askPermissions) {
               return PermsScreen(onDone: s.permissionsDone);
             }
+            if (s.shared.isNotEmpty) return ShareScreen(s.shared);
             return const Shell();
           },
         ),

@@ -6,7 +6,11 @@ import '../app.dart';
 import '../node/models.dart';
 import '../state/app_state.dart' show AppState;
 import '../platform/android.dart'
-    show androidIntegrations, importAndroidFiles, pickAndroidFiles;
+    show
+        androidIntegrations,
+        importAndroidFiles,
+        pickAndroidFiles,
+        pickAndroidFolder;
 import '../theme/theme.dart';
 import 'drop.dart';
 import 'format.dart';
@@ -213,7 +217,7 @@ class SendButton extends StatelessWidget {
 
   Future<void> _pick(BuildContext context, {required bool folder}) async {
     final s = AppScope.of(context);
-    if (androidIntegrations) return _pickOnAndroid(context);
+    if (androidIntegrations) return _pickOnAndroid(context, folder: folder);
     final List<String> paths;
     try {
       if (folder) {
@@ -235,13 +239,23 @@ class SendButton extends StatelessWidget {
   }
 
   /// Android: the system picker, the size prompt from what it reports, then one
-  /// streamed copy into the outbox (folders come with the SAF tree in M6c2).
-  Future<void> _pickOnAndroid(BuildContext context) async {
+  /// streamed copy into the outbox (a folder is copied with its subfolders).
+  Future<void> _pickOnAndroid(
+    BuildContext context, {
+    required bool folder,
+  }) async {
     final s = AppScope.of(context);
-    final picked = await pickAndroidFiles();
+    final List<PickedFile> picked;
+    try {
+      picked = folder ? [?await pickAndroidFolder()] : await pickAndroidFiles();
+    } on PlatformException catch (e) {
+      s.reportError("Couldn't open the picker: ${e.message}");
+      return;
+    }
     if (picked.isEmpty || !context.mounted) return;
+    final files = picked.fold(0, (a, f) => a + f.count);
     final bytes = picked.fold(0, (a, f) => a + (f.size ?? 0));
-    if (!await _confirmCopy(context, measured: (picked.length, bytes))) return;
+    if (!await _confirmCopy(context, measured: (files, bytes))) return;
     final List<String> paths;
     try {
       paths = await importAndroidFiles(picked);
@@ -271,13 +285,11 @@ class SendButton extends StatelessWidget {
           onPressed: () => _pick(context, folder: false),
           child: Text('$verb files…'),
         ),
-        // Android: folders need the SAF tree (M6c2).
-        if (!androidIntegrations)
-          MenuItemButton(
-            leadingIcon: const Icon(Icons.folder_outlined),
-            onPressed: () => _pick(context, folder: true),
-            child: Text('$verb a folder…'),
-          ),
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.folder_outlined),
+          onPressed: () => _pick(context, folder: true),
+          child: Text('$verb a folder…'),
+        ),
       ],
       builder: (context, controller, _) => FilledButton.icon(
         onPressed: () =>

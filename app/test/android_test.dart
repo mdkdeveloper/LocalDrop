@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:localdrop/app.dart';
 import 'package:localdrop/node/fake_node.dart';
@@ -7,6 +8,7 @@ import 'package:localdrop/platform/permissions.dart';
 import 'package:localdrop/state/app_state.dart';
 import 'package:localdrop/theme/theme.dart';
 import 'package:localdrop/ui/perms_screen.dart';
+import 'package:localdrop/ui/share_screen.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'state_test.dart' show joined, pumpEvents;
@@ -127,5 +129,87 @@ void main() {
 
     await tester.tap(find.byKey(const Key('perms-continue')));
     expect(done, isTrue);
+  });
+
+  testWidgets('share: pick a device, Send imports and sends, then closes', (
+    tester,
+  ) async {
+    final s = (await tester.runAsync(joined))!;
+    final imported = <String>[];
+    s.share(const [
+      PickedFile('content://a', 'IMG_1.jpg', 2000000),
+      PickedFile('content://t', 'Trip', 9000000, count: 12, folder: true),
+    ]);
+    final before = s.jobs.length;
+    await tester.pumpWidget(
+      AppScope(
+        state: s,
+        child: MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: Builder(
+            builder: (context) => ShareScreen(
+              AppScope.of(context).shared,
+              importer: (items) async {
+                imported.addAll(items.map((i) => i.uri));
+                return ['/out/IMG_1.jpg', '/out/Trip'];
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Send 2 items'), findsOneWidget);
+    expect(find.textContaining('13 files · '), findsOneWidget);
+    final send = find.byKey(const Key('share-send'));
+    // The only device that is here is picked for the user.
+    expect(s.onlineDevices, hasLength(1));
+    expect(tester.widget<ButtonStyleButton>(send).onPressed, isNotNull);
+
+    await tester.tap(find.byKey(const Key('share-to-${FakeIds.laptop}')));
+    await tester.pump();
+    await tester.tap(send);
+    // The button spins while it works: no pumpAndSettle.
+    for (var i = 0; i < 20 && s.shared.isNotEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(imported, ['content://a', 'content://t']);
+    expect(s.shared, isEmpty);
+    expect(s.jobs.length, before + 1);
+  });
+
+  testWidgets('share: an unreadable file shows why and stays', (tester) async {
+    final s = (await tester.runAsync(joined))!;
+    s.share(const [PickedFile('content://gone', 'a.txt', 1)]);
+    await tester.pumpWidget(
+      AppScope(
+        state: s,
+        child: MaterialApp(
+          theme: buildTheme(Brightness.light),
+          home: ShareScreen(
+            s.shared,
+            importer: (_) async =>
+                throw PlatformException(code: 'import', message: 'denied'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('share-to-${FakeIds.laptop}')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('share-send')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('share-error')), findsOneWidget);
+    expect(find.textContaining('denied'), findsOneWidget);
+    expect(s.shared, hasLength(1));
+  });
+
+  test('share: Cancel drops what was shared', () async {
+    final s = await joined();
+    s.share(const [PickedFile('content://a', 'a.txt', 1)]);
+    expect(s.shared, hasLength(1));
+    s.clearShared();
+    expect(s.shared, isEmpty);
   });
 }

@@ -4,13 +4,15 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
-import android.provider.OpenableColumns
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.provider.Settings
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -22,19 +24,36 @@ import java.util.concurrent.Executors
 /**
  * Channel `localdrop/android` (Dart side: `lib/platform/android.dart`).
  *
- * Dart → here: `info`, `multicast` (bool), `service` (map, or null to stop),
- * `pickFiles` (system picker: name, size and URI, nothing read yet), `importFiles`
- * (URIs → paths of streamed copies in the outbox).
- * Here → Dart: `pauseAll` (the service notification's *Pause* button).
+ * Dart → here:
+ * - `info`: folders, the phone's name, the SDK and the file key (`FileKey`);
+ * - `multicast` (bool), `service` (map, or null to stop);
+ * - `pickFiles` / `pickFolder`: the system pickers (name, size and URI; nothing copied);
+ * - `importFiles`: URIs (files or folder trees) → paths of streamed copies in the outbox;
+ * - `takeShared`: what another app shared (*Share › LocalDrop*) and nobody took yet;
+ * - `watchWifi`: (re)starts following the Wi-Fi network (binding and name);
+ * - `scan`: received files to index in MediaStore.
+ *
+ * Here → Dart: `pauseAll` (the service notification's *Pause*), `shared` (something was
+ * shared: call `takeShared`), `wifi` (the Wi-Fi name, or null).
  */
 class AndroidBridge private constructor(private val context: Context, engine: FlutterEngine) :
     MethodChannel.MethodCallHandler {
 
     private val channel = MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL)
     private var multicastLock: WifiManager.MulticastLock? = null
-    private var pendingPick: MethodChannel.Result? = null
+    private var pendingPick: Pair<Int, MethodChannel.Result>? = null
+    private var shared: List<Map<String, Any?>> = emptyList()
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private var wifiName: String? = null
+    private val wifi = WifiWatcher(context) { name ->
+        main.post {
+            if (name != wifiName) {
+                wifiName = name
+                channel.invokeMethod("wifi", name)
+            }
+        }
+    }
 
     /** The window, while there is one (pickers need it). */
     var activity: Activity? = null
@@ -62,28 +81,46 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
                     },
                 )
             }
-            "pickFiles" -> pickFiles(result)
+            "pickFiles" -> pick(PICK_FILES, result)
+            "pickFolder" -> pick(PICK_FOLDER, result)
             "importFiles" -> {
                 @Suppress("UNCHECKED_CAST")
                 val uris = (call.arguments as List<String>).map(Uri::parse)
                 importFiles(uris, result)
             }
+            "takeShared" -> {
+                result.success(shared)
+                shared = emptyList()
+            }
+            "watchWifi" -> {
+                wifi.start()
+                result.success(null)
+            }
+            "scan" -> {
+                @Suppress("UNCHECKED_CAST")
+                scan(call.arguments as List<String>)
+                result.success(null)
+            }
             else -> result.notImplemented()
         }
     }
 
-    private fun info(): Map<String, Any> = mapOf(
-        // App-private: settings, keys and the job store.
-        "home" to File(context.filesDir, "localdrop").path,
-        "inbox" to inbox().path,
-        "deviceName" to deviceName(),
-        "sdk" to Build.VERSION.SDK_INT,
-    )
+    private fun info(): Map<String, Any> {
+        // App-private: settings, sealed keys and the job store.
+        val home = File(context.filesDir, "localdrop")
+        return mapOf(
+            "home" to home.path,
+            "inbox" to inbox().path,
+            "deviceName" to deviceName(),
+            "sdk" to Build.VERSION.SDK_INT,
+            "fileKey" to FileKey.get(context, home),
+        )
+    }
 
     /**
      * `Download/LocalDrop`. Android 11+ lets an app create files there by path without
-     * a permission; before that the app's own Download folder is used until the
-     * MediaStore inbox (M6c2).
+     * a permission; before that the app's own Download folder is used (shares and receive
+     * folders anywhere come with the storage access framework, M6c3).
      */
     private fun inbox(): File =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -98,29 +135,35 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
             ?.takeIf { it.isNotBlank() }
             ?: Build.MODEL
 
-    // -- picking files to send ----------------------------------------------------------
+    // -- picking what to send ------------------------------------------------------------
 
     /**
-     * `ACTION_OPEN_DOCUMENT`: files from any provider (Downloads, Photos, Drive…). Only
-     * names and sizes are read here; Flutter's file_selector would load every file into
-     * memory, which a phone can't do for videos.
+     * `ACTION_OPEN_DOCUMENT` (files from any provider: Downloads, Photos, Drive…) or
+     * `ACTION_OPEN_DOCUMENT_TREE` (a folder). Only names and sizes are read here;
+     * Flutter's file_selector would load every file into memory, which a phone can't do
+     * for videos.
      */
-    private fun pickFiles(result: MethodChannel.Result) {
+    private fun pick(code: Int, result: MethodChannel.Result) {
         val a = activity ?: return result.error("no-window", "LocalDrop isn't open", null)
-        pendingPick?.success(emptyList<Any>())
-        pendingPick = result
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("*/*")
-            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        pendingPick?.second?.success(emptyList<Any>())
+        pendingPick = code to result
+        val intent = if (code == PICK_FOLDER) {
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        } else {
+            Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
         @Suppress("DEPRECATION") // FlutterActivity is not a ComponentActivity.
-        a.startActivityForResult(intent, PICK_FILES)
+        a.startActivityForResult(intent, code)
     }
 
     /** From [MainActivity.onActivityResult]; `true` if it was ours. */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != PICK_FILES) return false
-        val result = pendingPick ?: return true
+        if (requestCode != PICK_FILES && requestCode != PICK_FOLDER) return false
+        val (code, result) = pendingPick ?: return true
+        if (code != requestCode) return true
         pendingPick = null
         if (resultCode != Activity.RESULT_OK || data == null) {
             result.success(emptyList<Any>())
@@ -130,11 +173,67 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
             data.clipData?.let { c -> for (i in 0 until c.itemCount) add(c.getItemAt(i).uri) }
             if (isEmpty()) data.data?.let(::add)
         }
-        result.success(uris.map(::describe))
+        // A folder is walked to measure it: off the main thread.
+        io.execute {
+            val described = runCatching { uris.map(::describe) }
+            main.post {
+                described.fold(
+                    { result.success(it) },
+                    { result.error("pick", it.message, null) },
+                )
+            }
+        }
         return true
     }
 
+    /** `Share › LocalDrop` (from [MainActivity]): kept until Dart takes it. */
+    fun onShare(intent: Intent) {
+        val uris: List<Uri> = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(intent.streamExtra())
+            Intent.ACTION_SEND_MULTIPLE -> intent.streamListExtra()
+            else -> return
+        }
+        if (uris.isEmpty()) return
+        io.execute {
+            val described = uris.mapNotNull { runCatching { describe(it) }.getOrNull() }
+            main.post {
+                shared = described
+                channel.invokeMethod("shared", null)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun Intent.streamExtra(): Uri? =
+        if (Build.VERSION.SDK_INT >= 33) {
+            getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+
+    @Suppress("DEPRECATION")
+    private fun Intent.streamListExtra(): List<Uri> =
+        if (Build.VERSION.SDK_INT >= 33) {
+            getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+        } ?: emptyList()
+
+    /** Name and size; for a folder also the number of files, walking the whole tree. */
     private fun describe(uri: Uri): Map<String, Any?> {
+        if (isTree(uri)) {
+            val root = treeDocument(uri)
+            var count = 0
+            var size = 0L
+            walk(uri, DocumentsContract.getTreeDocumentId(uri), "") { _, doc ->
+                count++
+                size += doc.size
+            }
+            return mapOf(
+                "uri" to uri.toString(), "name" to root.name, "size" to size,
+                "count" to count, "folder" to true,
+            )
+        }
         var name: String? = null
         var size: Long? = null
         context.contentResolver.query(
@@ -148,9 +247,55 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
         return mapOf("uri" to uri.toString(), "name" to (name ?: "file"), "size" to size)
     }
 
+    private fun isTree(uri: Uri): Boolean =
+        uri.pathSegments.firstOrNull() == "tree" && !DocumentsContract.isDocumentUri(context, uri)
+
+    private class Doc(val id: String, val name: String, val dir: Boolean, val size: Long, val modified: Long)
+
+    private fun treeDocument(tree: Uri): Doc {
+        val id = DocumentsContract.getTreeDocumentId(tree)
+        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+        return query(uri).firstOrNull() ?: Doc(id, "Folder", true, 0, 0)
+    }
+
+    private fun query(uri: Uri): List<Doc> = buildList {
+        context.contentResolver.query(
+            uri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            ),
+            null, null, null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                add(
+                    Doc(
+                        id = c.getString(0),
+                        name = safeName(c.getString(1) ?: "file"),
+                        dir = c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
+                        size = if (c.isNull(3)) 0 else c.getLong(3),
+                        modified = if (c.isNull(4)) 0 else c.getLong(4),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Calls [onFile] with the `/`-separated path under the tree of every file in it. */
+    private fun walk(tree: Uri, dirId: String, prefix: String, onFile: (String, Doc) -> Unit) {
+        for (doc in query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirId))) {
+            val path = if (prefix.isEmpty()) doc.name else "$prefix/${doc.name}"
+            if (doc.dir) walk(tree, doc.id, path, onFile) else onFile(path, doc)
+        }
+    }
+
     /**
-     * Streams the picked files into `<cache>/localdrop-outbox/picked/<id>/`. The node moves
-     * them from there into the job (no second copy). Leftovers older than a day go.
+     * Streams the picked files or folders into `<cache>/localdrop-outbox/picked/<id>/`.
+     * The node moves them from there into the job (no second copy). Leftovers older than
+     * a day go.
      */
     private fun importFiles(uris: List<Uri>, result: MethodChannel.Result) {
         io.execute {
@@ -160,22 +305,63 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
                 picked.listFiles()?.filter { it.lastModified() < dayAgo }?.forEach { it.deleteRecursively() }
                 val dir = File(picked, UUID.randomUUID().toString()).apply { mkdirs() }
                 val paths = uris.map { uri ->
-                    val name = (describe(uri)["name"] as String).replace('/', '_')
-                    var target = File(dir, name)
-                    var n = 1
-                    val stem = File(name).nameWithoutExtension
-                    val ext = File(name).extension.let { if (it.isEmpty()) "" else ".$it" }
-                    while (target.exists()) target = File(dir, "$stem (${n++})$ext")
-                    context.contentResolver.openInputStream(uri).use { input ->
-                        requireNotNull(input) { "can't open $uri" }
-                        target.outputStream().use { input.copyTo(it, 1 shl 20) }
+                    if (isTree(uri)) {
+                        importTree(uri, dir).path
+                    } else {
+                        val target = unique(dir, safeName(describe(uri)["name"] as String))
+                        copy(uri, target)
+                        target.path
                     }
-                    target.path
                 }
                 main.post { result.success(paths) }
             } catch (e: Exception) {
                 main.post { result.error("import", e.message, null) }
             }
+        }
+    }
+
+    /** The folder with its subfolders and the files' modification times. */
+    private fun importTree(tree: Uri, into: File): File {
+        val root = unique(into, treeDocument(tree).name).apply { mkdirs() }
+        walk(tree, DocumentsContract.getTreeDocumentId(tree), "") { path, doc ->
+            val target = File(root, path)
+            target.parentFile?.mkdirs()
+            copy(DocumentsContract.buildDocumentUriUsingTree(tree, doc.id), target)
+            if (doc.modified > 0) target.setLastModified(doc.modified)
+        }
+        return root
+    }
+
+    private fun copy(uri: Uri, target: File) {
+        context.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "can't open $uri" }
+            target.outputStream().use { input.copyTo(it, 1 shl 20) }
+        }
+    }
+
+    private fun unique(dir: File, name: String): File {
+        var target = File(dir, name)
+        var n = 1
+        val stem = File(name).nameWithoutExtension
+        val ext = File(name).extension.let { if (it.isEmpty()) "" else ".$it" }
+        while (target.exists()) target = File(dir, "$stem (${n++})$ext")
+        return target
+    }
+
+    private fun safeName(name: String): String =
+        name.replace('/', '_').takeUnless { it == "." || it == ".." || it.isEmpty() } ?: "file"
+
+    // -- received files ------------------------------------------------------------------
+
+    /**
+     * Indexes received files in MediaStore, so Files, Photos and the pickers of other
+     * apps see them. The node writes by path (`.ldpart`, then a rename), which the
+     * media provider doesn't pick up reliably on its own.
+     */
+    private fun scan(paths: List<String>) {
+        if (paths.isEmpty()) return
+        paths.chunked(500).forEach { chunk ->
+            MediaScannerConnection.scanFile(context, chunk.toTypedArray(), null, null)
         }
     }
 
@@ -193,6 +379,7 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
     companion object {
         private const val CHANNEL = "localdrop/android"
         private const val PICK_FILES = 0x1D01
+        private const val PICK_FOLDER = 0x1D02
         var instance: AndroidBridge? = null
             private set
 

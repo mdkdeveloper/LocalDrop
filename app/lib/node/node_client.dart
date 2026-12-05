@@ -37,6 +37,9 @@ abstract class NodeClient {
   /// The files of a job with their state (transfer details).
   Future<List<JobFile>> jobFiles(String id);
 
+  /// Where the finished files of an incoming job landed (Android indexes them).
+  Future<List<String>> receivedPaths(String id);
+
   /// Where received files land.
   Future<String> inboxDir();
 

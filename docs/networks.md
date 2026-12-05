@@ -113,6 +113,11 @@ until trusted again.
 The app asks for location **only** when the user wants Wi-Fi names, with the reason
 spelled out; everything else works without it. The SSID never leaves the device.
 
+Where the interface list can't show the name (Android today), the app passes it to the
+node with `localdrop_node::set_wifi_name`; `list_interfaces` then puts it on Wi-Fi
+interfaces that have none. Without it, a phone's network falls back to subnet + gateway
+(a weak identity: Android hides the gateway's MAC address).
+
 ## Trusted networks
 
 ```text

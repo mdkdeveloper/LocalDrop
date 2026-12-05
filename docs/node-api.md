@@ -43,9 +43,16 @@ creating the node; screens `join` / `d-join`.
 `.with_system_keys()` (feature `system-keys`, desktop) keeps them in the system key store
 instead, and `.with_default_inbox(dir)` gives the platform's receive folder for a device whose
 user hasn't picked one (Android passes `Download/LocalDrop`; the bridge's
-`LdNode::open(home, default_inbox)`), and `.with_secret_store(store)` takes any `SecretStore` (`get` / `set` /
-`delete` by name), e.g. a test double. See
+`LdNode::open(home, default_inbox)`), `.with_sealed_keys(key)` keeps them in `*.sealed`
+files encrypted with a 32-byte key the app holds (Android: wrapped by the Keystore; the
+bridge's `set_file_key`), and `.with_secret_store(store)` takes any `SecretStore` (`get` /
+`set` / `delete` by name), e.g. a test double. See
 [security.md](security.md#key-storage).
+
+`set_wifi_name(Some(name))` (process-wide, bridge `set_wifi_name`) gives the Wi-Fi name
+on systems where the interface list has none, for network fingerprints
+([networks.md](networks.md#getting-the-wi-fi-name)). `Node::received_paths(job)` lists
+where an incoming job's finished files landed (Android indexes them in MediaStore).
 
 ## Commands
 

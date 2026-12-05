@@ -154,6 +154,23 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// What another app shared with LocalDrop and the user hasn't sent or dismissed yet
+  /// (the `share` screen shows over the shell while it isn't empty).
+  List<PickedFile> get shared => _shared;
+  var _shared = const <PickedFile>[];
+
+  /// *Share › LocalDrop*: replaces what was shared before.
+  void share(List<PickedFile> items) {
+    _shared = List.unmodifiable(items);
+    notifyListeners();
+  }
+
+  /// Sent, or *Cancel* on the `share` screen.
+  void clearShared() {
+    _shared = const [];
+    notifyListeners();
+  }
+
   /// Opens the group this device already joined, if any. Returns whether it did.
   Future<bool> restore() async {
     final r = await node.restore();

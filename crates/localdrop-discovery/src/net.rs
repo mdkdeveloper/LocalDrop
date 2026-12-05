@@ -89,8 +89,36 @@ pub struct NetInterface {
     pub ssid: Option<String>,
 }
 
+/// The Wi-Fi name the app found, for systems where the interface list can't show it
+/// (Android: only `WifiManager` knows it, and only with the location permission).
+static WIFI_NAME: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Sets or clears the Wi-Fi name [`list_interfaces`] gives Wi-Fi interfaces that have
+/// none. The network watcher sees the change on its next poll.
+pub fn set_wifi_name(name: Option<String>) {
+    let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+    *WIFI_NAME.write().unwrap_or_else(|e| e.into_inner()) = name;
+}
+
+/// Puts `name` on the Wi-Fi interfaces that have no SSID.
+fn with_wifi_name(mut list: Vec<NetInterface>, name: Option<&str>) -> Vec<NetInterface> {
+    if let Some(name) = name {
+        for i in &mut list {
+            if i.class == InterfaceClass::WiFi && i.ssid.is_none() {
+                i.ssid = Some(name.to_owned());
+            }
+        }
+    }
+    list
+}
+
 /// Lists interfaces that are up and have a usable IPv4 address.
 pub fn list_interfaces() -> Vec<NetInterface> {
+    let name = WIFI_NAME.read().unwrap_or_else(|e| e.into_inner()).clone();
+    with_wifi_name(system_interfaces(), name.as_deref())
+}
+
+fn system_interfaces() -> Vec<NetInterface> {
     netdev::get_interfaces()
         .into_iter()
         .filter(|i| i.is_up())
@@ -317,6 +345,33 @@ mod tests {
         };
         assert_eq!(wide.broadcast(), Ipv4Addr::new(10, 255, 255, 255));
         assert_eq!(wide.to_string(), "10.0.0.0/8");
+    }
+
+    #[test]
+    fn the_app_wifi_name_goes_on_wifi_without_one() {
+        let iface = |name: &str, class, ssid: Option<&str>| NetInterface {
+            name: name.into(),
+            label: name.into(),
+            class,
+            subnets: vec![Subnet {
+                addr: LAN,
+                prefix: 24,
+            }],
+            gateway_ip: None,
+            gateway_mac: None,
+            ssid: ssid.map(Into::into),
+        };
+        let list = vec![
+            iface("wlan0", InterfaceClass::WiFi, None),
+            iface("wlan1", InterfaceClass::WiFi, Some("Own")),
+            iface("eth0", InterfaceClass::Ethernet, None),
+        ];
+        let out = with_wifi_name(list.clone(), Some("Home"));
+        let ssids: Vec<_> = out.iter().map(|i| i.ssid.as_deref()).collect();
+        assert_eq!(ssids, [Some("Home"), Some("Own"), None]);
+        assert_eq!(network_id(&out[0]).default_label, "Home");
+        assert!(!network_id(&out[0]).weak);
+        assert_eq!(with_wifi_name(list.clone(), None), list);
     }
 
     #[test]
