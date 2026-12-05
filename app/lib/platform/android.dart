@@ -23,6 +23,7 @@ class AndroidInfo {
     required this.inbox,
     required this.deviceName,
     required this.sdk,
+    required this.fileKey,
   });
 
   /// App-private state folder (settings, keys, job store).
@@ -35,6 +36,9 @@ class AndroidInfo {
   final String deviceName;
   final int sdk;
 
+  /// Seals the device and group keys (`FileKey.kt`, wrapped by the Android Keystore).
+  final Uint8List fileKey;
+
   static Future<AndroidInfo> load() async {
     final m = (await _channel.invokeMapMethod<String, Object?>('info'))!;
     return AndroidInfo(
@@ -42,32 +46,35 @@ class AndroidInfo {
       inbox: m['inbox']! as String,
       deviceName: m['deviceName']! as String,
       sdk: m['sdk']! as int,
+      fileKey: m['fileKey']! as Uint8List,
     );
   }
 }
 
-/// A file picked with the system picker, not read yet.
-class PickedFile {
-  const PickedFile(this.uri, this.name, this.size);
-  final String uri;
-  final String name;
-
-  /// `null` when the provider doesn't say.
-  final int? size;
-}
+List<PickedFile> _picked(List<Object?>? list) => [
+  for (final m in (list ?? const []).cast<Map<Object?, Object?>>())
+    PickedFile(
+      m['uri']! as String,
+      m['name']! as String,
+      m['size'] as int?,
+      count: m['count'] as int? ?? 1,
+      folder: m['folder'] as bool? ?? false,
+    ),
+];
 
 /// Files to send from any provider (`ACTION_OPEN_DOCUMENT`). Unlike file_selector, the
 /// files are not loaded into memory.
-Future<List<PickedFile>> pickAndroidFiles() async {
-  final list =
-      await _channel.invokeListMethod<Object?>('pickFiles') ?? const [];
-  return [
-    for (final m in list.cast<Map<Object?, Object?>>())
-      PickedFile(m['uri']! as String, m['name']! as String, m['size'] as int?),
-  ];
+Future<List<PickedFile>> pickAndroidFiles() async =>
+    _picked(await _channel.invokeListMethod<Object?>('pickFiles'));
+
+/// A folder to send (`ACTION_OPEN_DOCUMENT_TREE`), measured: size and file count.
+Future<PickedFile?> pickAndroidFolder() async {
+  final list = _picked(await _channel.invokeListMethod<Object?>('pickFolder'));
+  return list.isEmpty ? null : list.single;
 }
 
-/// Streams picked files into the outbox; the node moves them into the job from there.
+/// Streams picked files and folders into the outbox; the node moves them into the job
+/// from there.
 Future<List<String>> importAndroidFiles(List<PickedFile> files) async =>
     await _channel.invokeListMethod<String>('importFiles', [
       for (final f in files) f.uri,
@@ -85,10 +92,16 @@ PlatformCaps androidCaps(AndroidInfo info) => PlatformCaps(
 /// Keeps the Android side in step with the state: the multicast lock while discovery
 /// runs, the foreground service while jobs are running or queued, and system
 /// notifications while the app is not in front (docs/platforms.md#android).
+///
+/// Also: *Share › LocalDrop* into [AppState.share], the Wi-Fi name into the node
+/// ([wifiName]), and received files into MediaStore.
 class AndroidShell with WidgetsBindingObserver {
-  AndroidShell._(this.state);
+  AndroidShell._(this.state, this.wifiName);
 
   final AppState state;
+
+  /// Tells the node the Wi-Fi name (`null`: unknown).
+  final void Function(String? name) wifiName;
   late final _notes = SystemNotifier(
     state,
     inFront: () =>
@@ -100,21 +113,53 @@ class AndroidShell with WidgetsBindingObserver {
   ServiceContent? _service;
   Timer? _timer;
 
-  static Future<AndroidShell?> start(AppState state) async {
+  /// Incoming jobs whose files went to MediaStore (or were finished before launch).
+  final _indexed = <String>{};
+
+  static Future<AndroidShell?> start(
+    AppState state, {
+    required void Function(String? name) wifiName,
+  }) async {
     if (!androidIntegrations) return null;
-    final shell = AndroidShell._(state);
+    final shell = AndroidShell._(state, wifiName);
+    shell._indexed.addAll([
+      for (final j in state.jobs.values)
+        if (_over.contains(j.state)) j.id,
+    ]);
+    // Before `takeShared`: a share that lands in between still pings.
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'pauseAll') await state.pauseAll();
+      switch (call.method) {
+        case 'pauseAll':
+          await state.pauseAll();
+        case 'shared':
+          await shell._takeShared();
+        case 'wifi':
+          wifiName(call.arguments as String?);
+      }
     });
     await shell._notes.start();
     WidgetsBinding.instance.addObserver(shell);
     state.addListener(shell._onState);
     shell._sync();
+    await _channel.invokeMethod<void>('watchWifi');
+    await shell._takeShared();
     return shell;
+  }
+
+  Future<void> _takeShared() async {
+    final items = _picked(
+      await _channel.invokeListMethod<Object?>('takeShared'),
+    );
+    if (items.isNotEmpty) state.share(items);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Back in front, maybe from the permission dialog or settings: a callback started
+    // before the location permission keeps getting the Wi-Fi name hidden.
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_channel.invokeMethod<void>('watchWifi'));
+    }
     // Leaving: start the service while Android still allows it from here.
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
@@ -131,6 +176,7 @@ class AndroidShell with WidgetsBindingObserver {
   }
 
   void _sync() {
+    _index();
     final multicast = state.joined && state.discoveryOn;
     if (multicast != _multicast) {
       _multicast = multicast;
@@ -142,6 +188,36 @@ class AndroidShell with WidgetsBindingObserver {
     _service = want;
     if (want == null && !wasRunning) return;
     unawaited(_setService(want));
+  }
+
+  /// Received files go to MediaStore once their job is over, so Files, Photos and the
+  /// pickers of other apps see them.
+  void _index() {
+    for (final j in state.jobs.values) {
+      final skip =
+          j.direction != Direction.incoming ||
+          _indexed.contains(j.id) ||
+          !_over.contains(j.state);
+      if (skip) continue;
+      _indexed.add(j.id);
+      unawaited(_scan(j.id));
+    }
+  }
+
+  static const _over = {
+    JobState.completed,
+    JobState.completedWithErrors,
+    JobState.cancelled,
+    JobState.failed,
+  };
+
+  Future<void> _scan(String id) async {
+    try {
+      final paths = await state.node.receivedPaths(id);
+      await _channel.invokeMethod<void>('scan', paths);
+    } on Object catch (e) {
+      debugPrint('MediaStore scan: $e');
+    }
   }
 
   Future<void> _setService(ServiceContent? c) async {

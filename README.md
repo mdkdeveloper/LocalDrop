@@ -29,7 +29,9 @@ Linux and macOS — with no cloud, no account, and no strangers.
 > Settings (M6a). On desktop it sits in the tray, shows system notifications, starts at
 > login, takes files by drag & drop and keeps its keys in the system key store (M6b).
 > The Android app sends and receives, keeps going in the background with a foreground
-> service and shows system notifications (M6c1). See [docs/roadmap.md](docs/roadmap.md).
+> service and shows system notifications (M6c1). It takes *Share › LocalDrop* from other
+> apps, sends folders, lists received files in MediaStore, knows the Wi-Fi name and seals
+> its keys with a Keystore key (M6c2). See [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 

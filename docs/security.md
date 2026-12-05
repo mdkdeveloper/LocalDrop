@@ -64,7 +64,7 @@ feature `system-keys`, crate `keyring`):
 | Windows | Credential Manager, encrypted with DPAPI for the user |
 | macOS | login Keychain |
 | Linux | Secret Service (GNOME Keyring, KWallet) over D-Bus |
-| Android | for now `0600` files in the app's private storage, kept out of backups and device transfers; wrapped by the Keystore in M6c2 |
+| Android | `*.sealed` files in the app's private storage (XChaCha20-Poly1305 with a 32-byte file key, which is stored wrapped by an AES-256-GCM key in the Android Keystore), kept out of backups and device transfers |
 | iOS | Keychain (M6d) |
 
 Entries are named `<secret> <state dir>` under the service `LocalDrop`, so two state

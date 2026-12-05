@@ -821,13 +821,39 @@ pub fn default_home() -> String {
     StateDir::default_location().to_string_lossy().into_owned()
 }
 
-/// The state folder with the keys in the system's secure storage (Android: files until
-/// the Keystore wrapper of M6c).
+/// Android: the key that seals the device and group keys, unwrapped by the Android
+/// Keystore in Kotlin and passed in before anything opens the state folder.
+static FILE_KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+
+/// Gives the node the key for sealed key files (Android). Call once, before
+/// [`is_joined`], [`join_group`] or [`LdNode::open`]; later calls are ignored.
+#[frb(sync)]
+pub fn set_file_key(key: Vec<u8>) -> Result<(), String> {
+    let key: [u8; 32] = key
+        .try_into()
+        .map_err(|_| "the file key must be 32 bytes".to_owned())?;
+    let _ = FILE_KEY.set(key);
+    Ok(())
+}
+
+/// The Wi-Fi name the phone is on, or `None` when it's unknown (no Wi-Fi, or the
+/// location permission isn't granted). Identifies the network better than the router's
+/// address.
+#[frb(sync)]
+pub fn set_wifi_name(name: Option<String>) {
+    localdrop_node::set_wifi_name(name);
+}
+
+/// The state folder with the keys in the system's secure storage, or (Android) in files
+/// sealed with the [`set_file_key`] key.
 fn state_dir(home: String) -> StateDir {
     let dir = StateDir::new(home);
     #[cfg(not(target_os = "android"))]
     let dir = dir.with_system_keys();
-    dir
+    match FILE_KEY.get() {
+        Some(key) => dir.with_sealed_keys(key),
+        None => dir,
+    }
 }
 
 /// Whether this device has joined a group in `home`.
@@ -1580,6 +1606,17 @@ impl LdNode {
             .job_files(job_id(&id)?)?
             .into_iter()
             .map(Into::into)
+            .collect())
+    }
+
+    /// Where the finished files of an incoming job landed.
+    #[frb(sync)]
+    pub fn received_paths(&self, id: String) -> Result<Vec<String>> {
+        Ok(self
+            .node
+            .received_paths(job_id(&id)?)?
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
             .collect())
     }
 

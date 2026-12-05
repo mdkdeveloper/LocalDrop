@@ -47,6 +47,14 @@ class _PermsScreenState extends State<PermsScreen> with WidgetsBindingObserver {
       'Advised',
       Icons.battery_saver_outlined,
     ),
+    (
+      PermKind.wifiName,
+      'Wi-Fi name',
+      'Tells your networks apart by name. Android calls this location; '
+          'LocalDrop reads only the Wi-Fi name.',
+      'Optional',
+      Icons.wifi,
+    ),
   ];
 
   @override

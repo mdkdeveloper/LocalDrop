@@ -133,11 +133,11 @@ optimisation) — advised; **Wi-Fi name** (location) — optional. Each has its 
 button; *Continue* and *Skip for now* both lead on, and everything can be changed later
 in Settings. No broad file access is requested: shares are picked folder by folder.
 
-On Android (M6c1) the screen has the first three rows (`ui/perms_screen.dart`, through
+On Android the screen has all four rows (`ui/perms_screen.dart`, through
 `permission_handler`); a refused one opens the app's system settings, and the list is
-read again when the app comes back. *Wi-Fi name* comes with the Wi-Fi network callback
-(M6c2): nothing would use the permission before that. Settings › General › *Permissions*
-opens the same list.
+read again when the app comes back. *Wi-Fi name* asks for the precise location
+permission, which is what Android requires to show an app the Wi-Fi name. Settings ›
+General › *Permissions* opens the same list.
 
 ## Android
 
@@ -155,7 +155,7 @@ opens the same list.
   (`ACTION_OPEN_DOCUMENT_TREE`) and keeps persistable URI permissions for shares.
 - The inbox is `Download/LocalDrop` via MediaStore; other receive folders and shares use SAF.
 
-### What runs today (M6c1)
+### What runs today (M6c1, M6c2)
 
 - **The engine belongs to the application** (`LocalDropApp.kt`), not the window: the
   Dart isolate and the node keep running when the window is closed, and `MainActivity`
@@ -172,21 +172,45 @@ opens the same list.
   because buttons that don't would run in a separate isolate without the node.
 - **Folders**: the state (settings, keys, `state.redb`) in the app's private files;
   received files in `Download/LocalDrop` (Android 11+ lets an app create files there by
-  path; earlier versions use the app's own Download folder until MediaStore). Rust's
-  `temp_dir()` is pointed at the app cache (`TMPDIR`), so the outbox copies live there.
-- **Picking files to send**: `ACTION_OPEN_DOCUMENT`, read as streams into
-  `cache/localdrop-outbox/picked/`; the node moves them into the job instead of copying
-  again. Flutter's `file_selector` loads a picked file into memory on Android, which a
-  400 MB video doesn't survive. Sending a folder waits for the SAF tree (M6c2).
+  path; earlier versions use the app's own Download folder). Rust's `temp_dir()` is
+  pointed at the app cache (`TMPDIR`), so the outbox copies live there.
+- **Received files in MediaStore**: when an incoming job is over, the files it wrote go
+  to `MediaScannerConnection.scanFile`, so Files, Photos and other apps' pickers list
+  them. The node writes by path (`.ldpart`, then a rename), which the media provider
+  doesn't always pick up on its own. Writing through MediaStore with `IS_PENDING` would
+  need the engine to write through file descriptors from the app; scanning finished files
+  gives the same result for `Download/LocalDrop`.
+- **Picking what to send**: `ACTION_OPEN_DOCUMENT` for files and
+  `ACTION_OPEN_DOCUMENT_TREE` for a folder (*Send a folder…*), read as streams into
+  `cache/localdrop-outbox/picked/` (a folder with its subfolders and modification times);
+  the node moves them into the job instead of copying again. Flutter's `file_selector`
+  loads a picked file into memory on Android, which a 400 MB video doesn't survive.
+- **Share target**: *Share › LocalDrop* from any app (`ACTION_SEND` /
+  `ACTION_SEND_MULTIPLE`, any type). `MainActivity` is `singleTask`, so a share comes
+  back to the one window. The `share` screen (`ui/share_screen.dart`) lists what came in
+  and the group's devices; *Send* (or *Queue* for an offline device) streams the items
+  into the outbox like picked files. The URIs are read only while LocalDrop holds the
+  grant, which is why they are copied before the job starts.
+- **Wi-Fi**: `WifiWatcher.kt` follows the Wi-Fi network with a `ConnectivityManager`
+  callback and binds the process to it (`bindProcessToNetwork`), so a Wi-Fi without
+  internet still carries LocalDrop while mobile data is the default network. With the
+  *Wi-Fi name* permission it passes the SSID to the node (`set_wifi_name`), which puts it
+  on the Wi-Fi interface: networks are then told apart by name rather than by subnet
+  (Android hides the gateway's MAC address). A network trusted before the name was known
+  is asked about again once, under its name.
+- **Keys sealed with a Keystore key**: the device and group keys are `*.sealed` files in
+  the state folder, encrypted (XChaCha20-Poly1305) with a 32-byte file key. The file key
+  is stored wrapped by an AES-256-GCM key in the Android Keystore (`FileKey.kt`) and
+  passed to the node at start (`set_file_key`). Key files from before move into sealed
+  files on first use. If the Keystore key is lost, the sealed keys are dropped and the
+  app asks to join again.
 - **Backups**: `allowBackup="false"` and `dataExtractionRules` keep the keys out of cloud
   backups and device-to-device transfers; a new phone joins as a new device.
 - **Device name** for the join form: the phone's name (`Settings.Global.DEVICE_NAME`),
   else the model.
 
-Left for M6c2: share target, MediaStore inbox with `IS_PENDING` (today files written by
-path are not always indexed: the Files app may not list them until a rescan), SAF for
-shares, receive folders and folders to send, binding sockets to the Wi-Fi network and
-the Wi-Fi name, keys wrapped by the Keystore.
+Left for M6c3: SAF `FileAccess`, so shares and receive folders can be any folder the
+user picks (persistable URI permissions), not only paths the app can write.
 
 ## iOS
 

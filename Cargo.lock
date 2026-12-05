@@ -1480,6 +1480,7 @@ dependencies = [
 name = "localdrop-node"
 version = "0.1.0"
 dependencies = [
+ "chacha20poly1305",
  "fs4",
  "keyring",
  "localdrop-core",

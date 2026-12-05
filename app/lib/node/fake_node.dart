@@ -346,6 +346,12 @@ class FakeNode implements NodeClient {
   }
 
   @override
+  Future<List<String>> receivedPaths(String id) async => [
+    for (final f in await jobFiles(id))
+      if (f.state == FileState.done) '/fake/inbox/${f.path}',
+  ];
+
+  @override
   Future<List<JobFile>> jobFiles(String id) async {
     final j = _jobs[id];
     if (j == null) throw StateError('no such job');

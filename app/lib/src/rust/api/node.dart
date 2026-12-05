@@ -13,6 +13,17 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 /// The per-user state folder (`$LOCALDROP_HOME` or the platform default).
 String defaultHome() => RustLib.instance.api.crateApiNodeDefaultHome();
 
+/// Gives the node the key for sealed key files (Android). Call once, before
+/// [`is_joined`], [`join_group`] or [`LdNode::open`]; later calls are ignored.
+void setFileKey({required List<int> key}) =>
+    RustLib.instance.api.crateApiNodeSetFileKey(key: key);
+
+/// The Wi-Fi name the phone is on, or `None` when it's unknown (no Wi-Fi, or the
+/// location permission isn't granted). Identifies the network better than the router's
+/// address.
+void setWifiName({String? name}) =>
+    RustLib.instance.api.crateApiNodeSetWifiName(name: name);
+
 /// Whether this device has joined a group in `home`.
 bool isJoined({required String home}) =>
     RustLib.instance.api.crateApiNodeIsJoined(home: home);
@@ -197,6 +208,9 @@ abstract class LdNode implements RustOpaqueInterface {
 
   /// Round trip in milliseconds.
   Future<double> ping({required String device});
+
+  /// Where the finished files of an incoming job landed.
+  List<String> receivedPaths({required String id});
 
   Future<List<RemoteShareDto>> remoteShares({required String device});
 

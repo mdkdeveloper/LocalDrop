@@ -712,3 +712,26 @@ class DeviceFolders {
   final String? inboxDir;
   final String? deferredInboxDir;
 }
+
+/// A file or folder picked with the Android system picker or shared by another app
+/// (*Share › LocalDrop*): only its name and size are known until it is imported.
+class PickedFile {
+  const PickedFile(
+    this.uri,
+    this.name,
+    this.size, {
+    this.count = 1,
+    this.folder = false,
+  });
+
+  /// `content://` URI (a document tree for a folder).
+  final String uri;
+  final String name;
+
+  /// Bytes; `null` when the provider doesn't say.
+  final int? size;
+
+  /// Files in it (1 for a file).
+  final int count;
+  final bool folder;
+}
