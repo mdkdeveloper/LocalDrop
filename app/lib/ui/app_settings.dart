@@ -13,7 +13,7 @@ import 'android_folders.dart';
 Future<String?> pickFolder(BuildContext context, {String? initial}) async {
   final s = AppScope.of(context);
   if (androidIntegrations) {
-    return (await chooseAndroidFolder(context, use: FolderUse.write))?.path;
+    return await chooseAndroidFolder(context);
   }
   try {
     return await getDirectoryPath(

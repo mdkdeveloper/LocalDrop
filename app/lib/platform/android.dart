@@ -78,36 +78,13 @@ Future<PickedFile?> pickAndroidFolder() async {
   return list.isEmpty ? null : list.single;
 }
 
-/// A phone storage or SD card volume (`/storage/emulated/0`, `/storage/1A2B-3C4D`).
-class AndroidVolume {
-  const AndroidVolume(this.path, this.label, {this.removable = false});
-  final String path;
-
-  /// "Internal shared storage", "SD card"…
-  final String label;
-  final bool removable;
-}
-
-/// The volumes that are mounted now.
-Future<List<AndroidVolume>> androidVolumes() async {
-  final list = await _channel.invokeListMethod<Object?>('volumes') ?? const [];
-  return [
-    for (final m in list.cast<Map<Object?, Object?>>())
-      AndroidVolume(
-        m['path']! as String,
-        m['label'] as String? ?? 'Storage',
-        removable: m['removable'] as bool? ?? false,
-      ),
-  ];
-}
-
 /// A folder from the folder picker as a path (`null` if cancelled). Throws a
 /// [PlatformException] for folders that have no path (online storage, other apps).
 Future<String?> pickAndroidPath() => _channel.invokeMethod<String>('pickPath');
 
-/// Where Android lets LocalDrop create, change and delete files by path: `Download/`
-/// and `Documents/` of each volume (docs/platforms.md#android). Elsewhere (DCIM,
-/// Pictures, Music…) it can only read other apps' media, so shares there are read-only.
+/// Where Android lets LocalDrop create, change and delete its own files by path without
+/// "All files access": `Download/` and `Documents/` of each volume
+/// (docs/platforms.md#android).
 bool androidWritable(String path) =>
     RegExp(r'^/storage/(emulated/\d+|[^/]+)/(Download|Documents)(/|$)')
         .hasMatch(path);

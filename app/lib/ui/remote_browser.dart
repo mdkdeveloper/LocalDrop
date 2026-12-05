@@ -142,7 +142,7 @@ class _RemoteFolderScreenState extends State<RemoteFolderScreen> {
     if (!mounted) return;
     try {
       to = androidIntegrations
-          ? (await chooseAndroidFolder(context, use: FolderUse.write))?.path
+          ? await chooseAndroidFolder(context)
           : await getDirectoryPath(
               initialDirectory: inbox,
               confirmButtonText: 'Download here',

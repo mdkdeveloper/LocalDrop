@@ -48,12 +48,12 @@ class _PermsScreenState extends State<PermsScreen> with WidgetsBindingObserver {
       Icons.battery_saver_outlined,
     ),
     (
-      PermKind.media,
-      'Photos, videos and music',
-      'Share your camera, pictures and music folders with your devices, '
-          'read-only.',
-      'Optional',
-      Icons.photo_library_outlined,
+      PermKind.files,
+      'All files',
+      'Share any folder you pick and receive into it. Without it, only folders '
+          'in Download and Documents, and only the files LocalDrop put there.',
+      'Advised',
+      Icons.folder_outlined,
     ),
     (
       PermKind.wifiName,
@@ -191,8 +191,8 @@ class _PermsScreenState extends State<PermsScreen> with WidgetsBindingObserver {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'No access to all your files: you pick each folder you share, and '
-                  'files you receive go to Download/LocalDrop or a LocalDrop folder.',
+                  'Other devices reach only the folders you share. Files you receive go '
+                  'to Download/LocalDrop or a folder you pick.',
                   style: t.bodySmall,
                 ),
               ),

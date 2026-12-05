@@ -31,9 +31,11 @@ Linux and macOS — with no cloud, no account, and no strangers.
 > The Android app sends and receives, keeps going in the background with a foreground
 > service and shows system notifications (M6c1). It takes *Share › LocalDrop* from other
 > apps, sends folders, lists received files in MediaStore, knows the Wi-Fi name and seals
-> its keys with a Keystore key (M6c2). It shares LocalDrop folders on the phone or SD
-> card, where other devices may add and delete files, and camera, picture and music
-> folders read-only (M6c3). See [docs/roadmap.md](docs/roadmap.md).
+> its keys with a Keystore key (M6c2). It shares and receives into any folder picked on
+> the phone or SD card, with Android's *All files access* (M6c3). Devices with another protocol version are asked to update
+> (Release a). A tag builds the Windows installer and signed Android builds into a draft
+> GitHub release (Release b, [docs/release.md](docs/release.md)). See
+> [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 
@@ -52,6 +54,7 @@ Linux and macOS — with no cloud, no account, and no strangers.
 | [Platforms](docs/platforms.md) | Per-OS permissions, background limits, Flutter |
 | [Roadmap](docs/roadmap.md) | Milestones |
 | [Development plan](docs/development-plan.md) | Build order, tracks, screens per milestone, exit criteria |
+| [Releasing](docs/release.md) | Packages, signing keys, the release workflow |
 
 ## Repository layout
 
