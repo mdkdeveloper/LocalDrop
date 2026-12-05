@@ -872,10 +872,16 @@ pub struct LdNode {
 }
 
 impl LdNode {
-    /// Opens the node of a joined state folder (not started yet).
-    pub async fn open(home: String) -> Result<LdNode> {
+    /// Opens the node of a joined state folder (not started yet). `default_inbox` is the
+    /// platform's receive folder while the user hasn't picked one (Android); `None`
+    /// keeps `Downloads/LocalDrop` in the home folder.
+    pub async fn open(home: String, default_inbox: Option<String>) -> Result<LdNode> {
+        let mut dir = state_dir(home);
+        if let Some(inbox) = default_inbox {
+            dir = dir.with_default_inbox(inbox);
+        }
         // Node::open spawns nothing; it only needs the runtime later for `start`.
-        let (node, rx) = Node::open_persistent(state_dir(home))?;
+        let (node, rx) = Node::open_persistent(dir)?;
         Ok(LdNode {
             node: Arc::new(node),
             events: Mutex::new(Some(rx)),

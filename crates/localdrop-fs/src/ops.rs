@@ -161,7 +161,13 @@ pub fn delete(path: &Path, mode: DeleteMode) -> Result<(), FsError> {
     let meta = fs::symlink_metadata(path)?;
     match mode {
         DeleteMode::Deny => Err(FsError::Denied("deleting is off for this folder")),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         DeleteMode::Trash => trash::delete(path).map_err(|e| FsError::Io(std::io::Error::other(e))),
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        DeleteMode::Trash => Err(FsError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "no system trash on this platform",
+        ))),
         DeleteMode::Permanent => {
             if meta.is_dir() && !meta.file_type().is_symlink() {
                 fs::remove_dir_all(path)?;

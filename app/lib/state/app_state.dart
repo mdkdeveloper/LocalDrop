@@ -45,6 +45,8 @@ class PlatformCaps {
     required this.isDesktop,
     this.loginItem = false,
     this.background = false,
+    this.permissions = false,
+    this.deviceName,
   });
 
   PlatformCaps.detect()
@@ -64,6 +66,12 @@ class PlatformCaps {
 
   /// The app keeps running without a window (tray, menu bar, foreground service).
   final bool background;
+
+  /// Runtime permissions to ask for after joining (`perms`, mobile).
+  final bool permissions;
+
+  /// The platform's name for this device ("Pixel 8"); `null`: the host name.
+  final String? deviceName;
 }
 
 /// Something outside the window (tray menu) asks the shell to show.
@@ -133,7 +141,17 @@ class AppState extends ChangeNotifier {
       trustThisNetwork: trustThisNetwork,
     );
     this.deviceName = deviceName;
+    askPermissions = platform.permissions;
     await _open(info);
+  }
+
+  /// Just joined on a phone: the `perms` screen comes before the shell.
+  bool askPermissions = false;
+
+  /// *Continue* or *Skip for now* on the `perms` screen.
+  void permissionsDone() {
+    askPermissions = false;
+    notifyListeners();
   }
 
   /// Opens the group this device already joined, if any. Returns whether it did.

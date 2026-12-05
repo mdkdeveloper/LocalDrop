@@ -149,9 +149,11 @@ impl Node {
         let joined = dir.load()?;
         let mut config = NodeConfig::new(joined.settings.device_name.clone());
         config.listen_port = joined.settings.listen_port;
-        if let Some(inbox) = &joined.settings.inbox_dir {
-            config.inbox_dir = inbox.clone();
-        }
+        config.inbox_dir = joined
+            .settings
+            .inbox_dir
+            .clone()
+            .unwrap_or_else(|| dir.default_inbox());
         config
             .deferred_inbox_dir
             .clone_from(&joined.settings.deferred_inbox_dir);
@@ -731,7 +733,7 @@ impl Node {
             OutboxStorage::Reference => SourceStorage::Reference,
             OutboxStorage::CopyToCache(base) => {
                 let dir = base.join(id.to_string());
-                manifest::copy_to_cache(&mut scanned.entries, &dir)?;
+                manifest::copy_to_cache(&mut scanned.entries, &dir, base)?;
                 SourceStorage::Cached { dir }
             }
         };
@@ -1345,6 +1347,12 @@ mod tests {
         let peer = known(&store);
         let other = DeviceId([9; 16]);
         {
+            // No folder picked yet: the platform's default (the app passes it on Android).
+            let (node, _rx) =
+                Node::open(dir.clone().with_default_inbox("/platform"), store.clone()).unwrap();
+            assert_eq!(node.inbox_dir(), PathBuf::from("/platform"));
+        }
+        {
             let (node, _rx) = Node::open(dir.clone(), store.clone()).unwrap();
             assert_eq!(node.default_accept(), AcceptPolicy::AutoAccept);
             node.set_default_accept(AcceptPolicy::Ask).unwrap();
@@ -1371,7 +1379,10 @@ mod tests {
             prefs.notify.finished = false;
             node.set_app_prefs(prefs).unwrap();
         }
-        let (node, _rx) = Node::open(dir.clone(), store.clone()).unwrap();
+        // A picked folder wins over the platform's default.
+        let (node, _rx) =
+            Node::open(dir.clone().with_default_inbox("/platform"), store.clone()).unwrap();
+        assert_eq!(node.inbox_dir(), PathBuf::from("/in"));
         assert_eq!(node.default_accept(), AcceptPolicy::Ask);
         assert_eq!(node.deferred_inbox_dir(), Some(PathBuf::from("/queued")));
         assert_eq!(node.app_prefs().theme, ThemeMode::Dark);

@@ -27,7 +27,9 @@ Linux and macOS — with no cloud, no account, and no strangers.
 > its shared folders; changed files are asked about first (M5). Receive folders and the
 > accept policy can be set per device, with the theme and notification switches in
 > Settings (M6a). On desktop it sits in the tray, shows system notifications, starts at
-> login, takes files by drag & drop and keeps its keys in the system key store (M6b). See [docs/roadmap.md](docs/roadmap.md).
+> login, takes files by drag & drop and keeps its keys in the system key store (M6b).
+> The Android app sends and receives, keeps going in the background with a foreground
+> service and shows system notifications (M6c1). See [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 

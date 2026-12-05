@@ -22,6 +22,29 @@ flutter test
 Only one LocalDrop runs per user on Windows; set `LOCALDROP_MULTI=1` to start a second
 one (with its own `LOCALDROP_HOME`) for testing.
 
+Android: `flutter build apk --debug --target-platform android-x64` for the emulator.
+The project compiles against API 37 (needed by `flutter_local_notifications` and
+androidx.core 1.19) with core library desugaring, and turns off incremental Kotlin
+builds (`android/gradle.properties`) because the pub cache and the project may be on
+different drives on Windows. The vendored cargokit (`rust_builder/cargokit/gradle/plugin.gradle`)
+is patched to read a compileSdk like `android-37.0`.
+
+To try transfers on one emulator, run the CLI inside it as a second device (both are
+on the emulator's 10.0.2.x network; the host can't reach it, since the emulator's NAT
+makes it look like 127.0.0.1, which isn't a trusted network):
+
+```bash
+NDK=$ANDROID_HOME/ndk/<version>/toolchains/llvm/prebuilt/windows-x86_64/bin
+CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$NDK/x86_64-linux-android29-clang.cmd \
+CC_x86_64_linux_android=$NDK/x86_64-linux-android29-clang.cmd \
+AR_x86_64_linux_android=$NDK/llvm-ar.exe \
+cargo build -p localdrop-cli --target x86_64-linux-android
+adb push target/x86_64-linux-android/debug/localdrop /data/local/tmp/
+adb shell chmod 755 /data/local/tmp/localdrop
+adb shell "LOCALDROP_PASSWORD=... /data/local/tmp/localdrop init --group home --name 'Emu CLI' --home /data/local/tmp/ld-cli"
+adb shell /data/local/tmp/localdrop run --home /data/local/tmp/ld-cli --inbox /data/local/tmp/ld-in
+```
+
 Linux builds need `libdbus-1-dev` (keys in Secret Service) besides Flutter's GTK 3
 packages.
 
@@ -54,7 +77,11 @@ lib/
   src/rust/            GENERATED bindings (flutter_rust_bridge_codegen)
   state/app_state.dart AppState: builds devices, jobs and pending dialogs from events
   state/notifications.dart which events become system notifications
-  platform/desktop.dart tray menu, system notifications, login item, close to tray
+  platform/desktop.dart tray menu, login item, close to tray
+  platform/android.dart service, multicast lock, folders and picker (channel localdrop/android)
+  platform/notifier.dart system notifications (desktop and Android)
+  platform/permissions.dart runtime permissions for the perms screen
+android/app/src/main/kotlin/  LocalDropApp (keeps the engine), MainActivity, AndroidBridge, TransferService
 assets/tray.png        tray icon (and @2x)
   theme/
     tokens.g.dart      colour tokens, GENERATED from ../design/tokens.json
@@ -93,6 +120,7 @@ tool/gen_tokens.dart   regenerates tokens.g.dart
 | Settings | `settings`, `d-general`, `d-defaults` | receive folder and the one for offline queues, accepting files, theme, notification switches, backups, folder defaults |
 | Device details | `d-device`, `device` | accept policy and receive folders per device, forget |
 | Tray, notifications | `d-tray` | desktop: devices with progress, pause all, send files…, settings, quit |
+| Permissions | `perms` | Android: nearby devices, notifications, background; after joining and in Settings |
 | Drop | `d-drop` | desktop: drop files on a device, its page (inbox or a folder) or a remote folder |
 
 Not yet: the Inter font (system font for now), the design's own icon set (Material

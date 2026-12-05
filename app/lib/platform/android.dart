@@ -1,0 +1,246 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+
+import '../node/models.dart';
+import '../state/app_state.dart';
+import '../ui/format.dart' show formatBytes, formatEta;
+import 'notifier.dart';
+
+/// Whether this is an Android build with the M6c integrations.
+bool get androidIntegrations => !kIsWeb && Platform.isAndroid;
+
+/// Channel to `android/app/src/main/kotlin/.../AndroidBridge.kt`.
+const _channel = MethodChannel('localdrop/android');
+
+/// Folders and names only the Android side knows.
+class AndroidInfo {
+  const AndroidInfo({
+    required this.home,
+    required this.inbox,
+    required this.deviceName,
+    required this.sdk,
+  });
+
+  /// App-private state folder (settings, keys, job store).
+  final String home;
+
+  /// The platform's receive folder (`Download/LocalDrop`).
+  final String inbox;
+
+  /// The phone's name ("Pixel 8").
+  final String deviceName;
+  final int sdk;
+
+  static Future<AndroidInfo> load() async {
+    final m = (await _channel.invokeMapMethod<String, Object?>('info'))!;
+    return AndroidInfo(
+      home: m['home']! as String,
+      inbox: m['inbox']! as String,
+      deviceName: m['deviceName']! as String,
+      sdk: m['sdk']! as int,
+    );
+  }
+}
+
+/// A file picked with the system picker, not read yet.
+class PickedFile {
+  const PickedFile(this.uri, this.name, this.size);
+  final String uri;
+  final String name;
+
+  /// `null` when the provider doesn't say.
+  final int? size;
+}
+
+/// Files to send from any provider (`ACTION_OPEN_DOCUMENT`). Unlike file_selector, the
+/// files are not loaded into memory.
+Future<List<PickedFile>> pickAndroidFiles() async {
+  final list =
+      await _channel.invokeListMethod<Object?>('pickFiles') ?? const [];
+  return [
+    for (final m in list.cast<Map<Object?, Object?>>())
+      PickedFile(m['uri']! as String, m['name']! as String, m['size'] as int?),
+  ];
+}
+
+/// Streams picked files into the outbox; the node moves them into the job from there.
+Future<List<String>> importAndroidFiles(List<PickedFile> files) async =>
+    await _channel.invokeListMethod<String>('importFiles', [
+      for (final f in files) f.uri,
+    ]) ??
+    const [];
+
+/// What Android can do, for [AppState.platform].
+PlatformCaps androidCaps(AndroidInfo info) => PlatformCaps(
+  isDesktop: false,
+  background: true,
+  permissions: true,
+  deviceName: info.deviceName,
+);
+
+/// Keeps the Android side in step with the state: the multicast lock while discovery
+/// runs, the foreground service while jobs are running or queued, and system
+/// notifications while the app is not in front (docs/platforms.md#android).
+class AndroidShell with WidgetsBindingObserver {
+  AndroidShell._(this.state);
+
+  final AppState state;
+  late final _notes = SystemNotifier(
+    state,
+    inFront: () =>
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
+    // A click or button already opens the app (`showsUserInterface`).
+    bringToFront: () {},
+  );
+  bool? _multicast;
+  ServiceContent? _service;
+  Timer? _timer;
+
+  static Future<AndroidShell?> start(AppState state) async {
+    if (!androidIntegrations) return null;
+    final shell = AndroidShell._(state);
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'pauseAll') await state.pauseAll();
+    });
+    await shell._notes.start();
+    WidgetsBinding.instance.addObserver(shell);
+    state.addListener(shell._onState);
+    shell._sync();
+    return shell;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Leaving: start the service while Android still allows it from here.
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _sync();
+    }
+  }
+
+  void _onState() {
+    // Progress arrives ~4/s; the notification is updated at most once a second.
+    _timer ??= Timer(const Duration(seconds: 1), () {
+      _timer = null;
+      _sync();
+    });
+  }
+
+  void _sync() {
+    final multicast = state.joined && state.discoveryOn;
+    if (multicast != _multicast) {
+      _multicast = multicast;
+      unawaited(_channel.invokeMethod<void>('multicast', multicast));
+    }
+    final want = serviceContent(state);
+    if (want == _service) return;
+    final wasRunning = _service != null;
+    _service = want;
+    if (want == null && !wasRunning) return;
+    unawaited(_setService(want));
+  }
+
+  Future<void> _setService(ServiceContent? c) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('service', c?.toMap());
+      // Refused (in the background, not exempt from battery optimisation): try again
+      // on the next change.
+      if (ok == false && _service == c) _service = null;
+    } on PlatformException catch (e) {
+      debugPrint('transfer service: $e');
+      _service = null;
+    }
+  }
+
+  /// Jobs that keep the service: running, or waiting for a device, an answer or space.
+  static const _active = {
+    JobState.inProgress,
+    JobState.waiting,
+    JobState.awaitingAccept,
+    JobState.awaitingConflictDecision,
+    JobState.lowSpace,
+    JobState.noAnswer,
+  };
+
+  /// What the ongoing notification shows (`notifs`), or `null` when nothing is left
+  /// or the user turned *Run in background* off.
+  @visibleForTesting
+  static ServiceContent? serviceContent(AppState s) {
+    if (!s.joined || !s.prefs.runInBackground) return null;
+    final active = s.jobs.values.where((j) => _active.contains(j.state));
+    if (active.isEmpty) return null;
+    final canPause = active.any(
+      (j) => j.state == JobState.inProgress || j.state == JobState.waiting,
+    );
+    final running = s.runningJobs;
+    if (running.isNotEmpty) {
+      final j = running.first;
+      final peer = s.nameOf(j.peer);
+      final left = j.bytesTotal - j.bytesDone;
+      final eta = formatEta(left, j.speedBps);
+      final more = running.length - 1;
+      return ServiceContent(
+        title: j.direction == Direction.outgoing
+            ? 'Sending ${j.name} to $peer'
+            : 'Receiving ${j.name} from $peer',
+        text: [
+          '${formatBytes(j.bytesDone)} of ${formatBytes(j.bytesTotal)}',
+          if (eta.isNotEmpty) eta,
+          if (more > 0) '$more more',
+        ].join(' · '),
+        progress: (j.fraction * 100).round(),
+        canPause: canPause,
+      );
+    }
+    final peers = {for (final j in active) s.nameOf(j.peer)}.toList()..sort();
+    final n = active.length;
+    return ServiceContent(
+      title: n == 1 ? '1 transfer waiting' : '$n transfers waiting',
+      text: peers.length == 1
+          ? 'For ${peers.single} · goes out when it is back'
+          : 'For ${peers.join(', ')}',
+      progress: null,
+      canPause: canPause,
+    );
+  }
+}
+
+/// The service notification's content (`TransferService.kt`, `ServiceContent`).
+@immutable
+class ServiceContent {
+  const ServiceContent({
+    required this.title,
+    required this.text,
+    required this.progress,
+    required this.canPause,
+  });
+
+  final String title;
+  final String text;
+
+  /// 0–100, or `null` for no bar.
+  final int? progress;
+  final bool canPause;
+
+  Map<String, Object?> toMap() => {
+    'title': title,
+    'text': text,
+    'progress': progress,
+    'canPause': canPause,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is ServiceContent &&
+      other.title == title &&
+      other.text == text &&
+      other.progress == progress &&
+      other.canPause == canPause;
+
+  @override
+  int get hashCode => Object.hash(title, text, progress, canPause);
+}

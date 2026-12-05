@@ -1,8 +1,12 @@
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
 import '../node/models.dart';
+import '../state/app_state.dart' show AppState;
+import '../platform/android.dart'
+    show androidIntegrations, importAndroidFiles, pickAndroidFiles;
 import '../theme/theme.dart';
 import 'drop.dart';
 import 'format.dart';
@@ -175,10 +179,14 @@ class SendButton extends StatelessWidget {
 
   /// On mobile, queued files are copied into the app cache first: show the size and
   /// ask (`docs/deferred-send.md#copies-on-mobile`).
-  Future<bool> _confirmCopy(BuildContext context, List<String> paths) async {
+  Future<bool> _confirmCopy(
+    BuildContext context, {
+    List<String>? paths,
+    (int, int)? measured,
+  }) async {
     final s = AppScope.of(context);
     if (online || !await s.node.copiesToOutbox()) return true;
-    final (files, bytes) = await s.node.measureSources(paths);
+    final (files, bytes) = measured ?? await s.node.measureSources(paths!);
     if (!context.mounted) return false;
     final ok = await showDialog<bool>(
       context: context,
@@ -205,6 +213,7 @@ class SendButton extends StatelessWidget {
 
   Future<void> _pick(BuildContext context, {required bool folder}) async {
     final s = AppScope.of(context);
+    if (androidIntegrations) return _pickOnAndroid(context);
     final List<String> paths;
     try {
       if (folder) {
@@ -221,7 +230,29 @@ class SendButton extends StatelessWidget {
       return;
     }
     if (paths.isEmpty || !context.mounted) return;
-    if (!await _confirmCopy(context, paths)) return;
+    if (!await _confirmCopy(context, paths: paths)) return;
+    await _send(s, paths);
+  }
+
+  /// Android: the system picker, the size prompt from what it reports, then one
+  /// streamed copy into the outbox (folders come with the SAF tree in M6c2).
+  Future<void> _pickOnAndroid(BuildContext context) async {
+    final s = AppScope.of(context);
+    final picked = await pickAndroidFiles();
+    if (picked.isEmpty || !context.mounted) return;
+    final bytes = picked.fold(0, (a, f) => a + (f.size ?? 0));
+    if (!await _confirmCopy(context, measured: (picked.length, bytes))) return;
+    final List<String> paths;
+    try {
+      paths = await importAndroidFiles(picked);
+    } on PlatformException catch (e) {
+      s.reportError("Couldn't read the files: ${e.message}");
+      return;
+    }
+    await _send(s, paths);
+  }
+
+  Future<void> _send(AppState s, List<String> paths) async {
     final share = target.share;
     if (share == null) {
       await s.send(device, paths);
@@ -240,11 +271,13 @@ class SendButton extends StatelessWidget {
           onPressed: () => _pick(context, folder: false),
           child: Text('$verb files…'),
         ),
-        MenuItemButton(
-          leadingIcon: const Icon(Icons.folder_outlined),
-          onPressed: () => _pick(context, folder: true),
-          child: Text('$verb a folder…'),
-        ),
+        // Android: folders need the SAF tree (M6c2).
+        if (!androidIntegrations)
+          MenuItemButton(
+            leadingIcon: const Icon(Icons.folder_outlined),
+            onPressed: () => _pick(context, folder: true),
+            child: Text('$verb a folder…'),
+          ),
       ],
       builder: (context, controller, _) => FilledButton.icon(
         onPressed: () =>

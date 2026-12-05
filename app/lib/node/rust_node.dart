@@ -14,10 +14,13 @@ import 'node_client.dart';
 /// Errors from Rust arrive as [AnyhowException]; they are rethrown as [StateError] with
 /// the node's message, like the fake node does, so the UI shows them as they are.
 class RustNode implements NodeClient {
-  RustNode({String? home}) : home = home ?? rs.defaultHome();
+  RustNode({String? home, this.defaultInbox}) : home = home ?? rs.defaultHome();
 
   /// State folder (identity, group key, settings).
   final String home;
+
+  /// The platform's receive folder while the user hasn't picked one (Android).
+  final String? defaultInbox;
 
   rs.LdNode? _node;
   StreamSubscription<rs.EventDto>? _sub;
@@ -50,7 +53,9 @@ class RustNode implements NodeClient {
   Future<void> _open() async {
     await _sub?.cancel();
     _node?.dispose();
-    _node = await _guard(() => rs.LdNode.open(home: home));
+    _node = await _guard(
+      () => rs.LdNode.open(home: home, defaultInbox: defaultInbox),
+    );
     _sub = _n.events().listen((e) {
       final m = _event(e);
       if (m != null && !_events.isClosed) _events.add(m);

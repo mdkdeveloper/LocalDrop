@@ -4,6 +4,7 @@ import 'node/models.dart' show ThemePref;
 import 'state/app_state.dart';
 import 'theme/theme.dart';
 import 'ui/join_screen.dart';
+import 'ui/perms_screen.dart';
 import 'ui/shell.dart';
 
 /// Makes [AppState] available to every widget and rebuilds dependents on change.
@@ -43,8 +44,14 @@ class LocalDropApp extends StatelessWidget {
                 ThemePref.dark => ThemeMode.dark,
               },
         home: Builder(
-          builder: (context) =>
-              AppScope.of(context).joined ? const Shell() : const JoinScreen(),
+          builder: (context) {
+            final s = AppScope.of(context);
+            if (!s.joined) return const JoinScreen();
+            if (s.askPermissions) {
+              return PermsScreen(onDone: s.permissionsDone);
+            }
+            return const Shell();
+          },
         ),
       ),
     ),

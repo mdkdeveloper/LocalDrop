@@ -133,6 +133,12 @@ optimisation) — advised; **Wi-Fi name** (location) — optional. Each has its 
 button; *Continue* and *Skip for now* both lead on, and everything can be changed later
 in Settings. No broad file access is requested: shares are picked folder by folder.
 
+On Android (M6c1) the screen has the first three rows (`ui/perms_screen.dart`, through
+`permission_handler`); a refused one opens the app's system settings, and the list is
+read again when the app comes back. *Wi-Fi name* comes with the Wi-Fi network callback
+(M6c2): nothing would use the permission before that. Settings › General › *Permissions*
+opens the same list.
+
 ## Android
 
 - Permissions: `INTERNET`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`,
@@ -148,6 +154,39 @@ in Settings. No broad file access is requested: shares are picked folder by fold
 - Folders cannot be shared via the share sheet; the app offers a folder picker
   (`ACTION_OPEN_DOCUMENT_TREE`) and keeps persistable URI permissions for shares.
 - The inbox is `Download/LocalDrop` via MediaStore; other receive folders and shares use SAF.
+
+### What runs today (M6c1)
+
+- **The engine belongs to the application** (`LocalDropApp.kt`), not the window: the
+  Dart isolate and the node keep running when the window is closed, and `MainActivity`
+  only attaches to the cached engine. `main()` runs once per process.
+- **Foreground service** `TransferService` (type `dataSync`) while jobs are running,
+  waiting for a device, an answer or space, and *Run in background* is on. It holds a
+  Wi-Fi lock and a partial wake lock, shows the job's progress with *Pause* and *Open*
+  (`notifs`), and stops when nothing is left. Android 15 limits `dataSync` to 6 hours a
+  day (`onTimeout` stops it). Starting it from the background needs the battery
+  optimisation exemption, so the app also starts it when it leaves the screen.
+- **Multicast lock** while discovery is on.
+- **Notifications** for requests, finished jobs, networks and devices back come from the
+  same code as on desktop (`platform/notifier.dart`); every button opens the app,
+  because buttons that don't would run in a separate isolate without the node.
+- **Folders**: the state (settings, keys, `state.redb`) in the app's private files;
+  received files in `Download/LocalDrop` (Android 11+ lets an app create files there by
+  path; earlier versions use the app's own Download folder until MediaStore). Rust's
+  `temp_dir()` is pointed at the app cache (`TMPDIR`), so the outbox copies live there.
+- **Picking files to send**: `ACTION_OPEN_DOCUMENT`, read as streams into
+  `cache/localdrop-outbox/picked/`; the node moves them into the job instead of copying
+  again. Flutter's `file_selector` loads a picked file into memory on Android, which a
+  400 MB video doesn't survive. Sending a folder waits for the SAF tree (M6c2).
+- **Backups**: `allowBackup="false"` and `dataExtractionRules` keep the keys out of cloud
+  backups and device-to-device transfers; a new phone joins as a new device.
+- **Device name** for the join form: the phone's name (`Settings.Global.DEVICE_NAME`),
+  else the model.
+
+Left for M6c2: share target, MediaStore inbox with `IS_PENDING` (today files written by
+path are not always indexed: the Files app may not list them until a rescan), SAF for
+shares, receive folders and folders to send, binding sockets to the Wi-Fi network and
+the Wi-Fi name, keys wrapped by the Keystore.
 
 ## iOS
 
