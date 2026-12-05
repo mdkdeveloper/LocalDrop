@@ -11,7 +11,12 @@ import '../ui/format.dart' show formatBytes, formatEta;
 import 'notifier.dart';
 
 /// Whether this is an Android build with the M6c integrations.
-bool get androidIntegrations => !kIsWeb && Platform.isAndroid;
+bool get androidIntegrations =>
+    debugAndroidIntegrations ?? (!kIsWeb && Platform.isAndroid);
+
+/// Tests set it to see the Android screens without a phone.
+@visibleForTesting
+bool? debugAndroidIntegrations;
 
 /// Channel to `android/app/src/main/kotlin/.../AndroidBridge.kt`.
 const _channel = MethodChannel('localdrop/android');
@@ -72,6 +77,40 @@ Future<PickedFile?> pickAndroidFolder() async {
   final list = _picked(await _channel.invokeListMethod<Object?>('pickFolder'));
   return list.isEmpty ? null : list.single;
 }
+
+/// A phone storage or SD card volume (`/storage/emulated/0`, `/storage/1A2B-3C4D`).
+class AndroidVolume {
+  const AndroidVolume(this.path, this.label, {this.removable = false});
+  final String path;
+
+  /// "Internal shared storage", "SD card"…
+  final String label;
+  final bool removable;
+}
+
+/// The volumes that are mounted now.
+Future<List<AndroidVolume>> androidVolumes() async {
+  final list = await _channel.invokeListMethod<Object?>('volumes') ?? const [];
+  return [
+    for (final m in list.cast<Map<Object?, Object?>>())
+      AndroidVolume(
+        m['path']! as String,
+        m['label'] as String? ?? 'Storage',
+        removable: m['removable'] as bool? ?? false,
+      ),
+  ];
+}
+
+/// A folder from the folder picker as a path (`null` if cancelled). Throws a
+/// [PlatformException] for folders that have no path (online storage, other apps).
+Future<String?> pickAndroidPath() => _channel.invokeMethod<String>('pickPath');
+
+/// Where Android lets LocalDrop create, change and delete files by path: `Download/`
+/// and `Documents/` of each volume (docs/platforms.md#android). Elsewhere (DCIM,
+/// Pictures, Music…) it can only read other apps' media, so shares there are read-only.
+bool androidWritable(String path) =>
+    RegExp(r'^/storage/(emulated/\d+|[^/]+)/(Download|Documents)(/|$)')
+        .hasMatch(path);
 
 /// Streams picked files and folders into the outbox; the node moves them into the job
 /// from there.

@@ -38,12 +38,32 @@ async fn on_rt<T: Send + 'static>(
 #[frb(init)]
 pub fn init_app() {
     flutter_rust_bridge::setup_default_user_utils();
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .try_init();
+    let fmt = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
+    #[cfg(target_os = "android")]
+    let fmt = fmt.with_ansi(false).without_time().with_writer(|| Logcat);
+    let _ = fmt.try_init();
+}
+
+/// Lines of the node's log to logcat (`adb logcat -s localdrop`), through the logger
+/// flutter_rust_bridge sets up.
+#[cfg(target_os = "android")]
+struct Logcat;
+
+#[cfg(target_os = "android")]
+impl std::io::Write for Logcat {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        for line in String::from_utf8_lossy(buf).lines() {
+            log::info!(target: "localdrop", "{line}");
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 // -- DTOs ---------------------------------------------------------------------------------

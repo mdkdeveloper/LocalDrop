@@ -1545,6 +1545,7 @@ dependencies = [
  "flutter_rust_bridge",
  "localdrop-core",
  "localdrop-node",
+ "log",
  "tokio",
  "tracing",
  "tracing-subscriber",

@@ -6,10 +6,15 @@ import '../node/models.dart';
 import '../theme/theme.dart';
 import 'perms_screen.dart';
 import 'widgets.dart';
+import '../platform/android.dart' show androidIntegrations;
+import 'android_folders.dart';
 
 /// Picks a folder; `null` if cancelled or the platform can't (reported as an error).
 Future<String?> pickFolder(BuildContext context, {String? initial}) async {
   final s = AppScope.of(context);
+  if (androidIntegrations) {
+    return (await chooseAndroidFolder(context, use: FolderUse.write))?.path;
+  }
   try {
     return await getDirectoryPath(
       initialDirectory: initial,

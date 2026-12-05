@@ -7,6 +7,7 @@ import 'package:localdrop/platform/android.dart';
 import 'package:localdrop/platform/permissions.dart';
 import 'package:localdrop/state/app_state.dart';
 import 'package:localdrop/theme/theme.dart';
+import 'package:localdrop/ui/folders_screen.dart';
 import 'package:localdrop/ui/perms_screen.dart';
 import 'package:localdrop/ui/share_screen.dart';
 import 'package:material_ui/material_ui.dart';
@@ -211,5 +212,81 @@ void main() {
     expect(s.shared, hasLength(1));
     s.clearShared();
     expect(s.shared, isEmpty);
+  });
+
+  test('Android writes only in Download and Documents of a volume', () {
+    for (final p in [
+      '/storage/emulated/0/Download',
+      '/storage/emulated/0/Documents/apk',
+      '/storage/1A2B-3C4D/Documents/apk/sub',
+      '/storage/emulated/10/Download/LocalDrop',
+    ]) {
+      expect(androidWritable(p), isTrue, reason: p);
+    }
+    for (final p in [
+      '/storage/emulated/0/DCIM/Camera',
+      '/storage/emulated/0/apk',
+      '/storage/1A2B-3C4D/Music',
+      '/storage/emulated/0/DocumentsX',
+      '/data/user/0/dev.localdrop.localdrop/files',
+    ]) {
+      expect(androidWritable(p), isFalse, reason: p);
+    }
+  });
+
+  group('share form on Android', () {
+    setUp(() => debugAndroidIntegrations = true);
+    tearDown(() => debugAndroidIntegrations = null);
+
+    Future<void> open(
+      WidgetTester tester,
+      String root, {
+      bool created = false,
+    }) async {
+      final s = AppState(FakeNode(speed: 0));
+      await tester.pumpWidget(
+        AppScope(
+          state: s,
+          child: MaterialApp(
+            theme: buildTheme(Brightness.light),
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => openShareForm(
+                  context,
+                  root: root,
+                  name: 'x',
+                  openForAll: created,
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a system folder is read-only', (tester) async {
+      await open(tester, '/storage/emulated/0/DCIM/Camera');
+      expect(find.byKey(const Key('share-read-only')), findsOneWidget);
+      expect(find.text('Upload'), findsNothing);
+      expect(find.text('Delete by others'), findsNothing);
+      expect(find.text('Conflicts'), findsNothing);
+    });
+
+    testWidgets('a new LocalDrop folder takes uploads and deletes', (
+      tester,
+    ) async {
+      await open(tester, '/storage/emulated/0/Documents/apk', created: true);
+      expect(find.text('Allow'), findsOneWidget);
+      expect(find.text('Move to Trash'), findsOneWidget);
+    });
+
+    testWidgets('a LocalDrop folder can be written to', (tester) async {
+      await open(tester, '/storage/emulated/0/Documents/apk');
+      expect(find.byKey(const Key('share-read-only')), findsNothing);
+      expect(find.text('Upload'), findsOneWidget);
+    });
   });
 }
