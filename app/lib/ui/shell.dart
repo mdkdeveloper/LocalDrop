@@ -6,6 +6,7 @@ import '../state/app_state.dart';
 import '../theme/theme.dart';
 import 'device_screen.dart';
 import 'devices_screen.dart';
+import 'drop.dart';
 import 'dialogs.dart';
 import 'known_devices.dart';
 import 'format.dart';
@@ -124,6 +125,26 @@ class _ShellState extends State<Shell> {
           })
           ..ensureVisualUpdate();
       }
+    }
+    final request = s.shellRequest;
+    if (request != null) {
+      s.clearShellRequest();
+      WidgetsBinding.instance
+        ..addPostFrameCallback((_) {
+          if (!mounted) return;
+          switch (request) {
+            case ShellRequest.transfers:
+              _go(const SectionPlace(Section.transfers));
+            case ShellRequest.settings:
+              setState(() {
+                _settingsTab = SettingsTab.general;
+                _place = const SectionPlace(Section.settings);
+              });
+            case ShellRequest.sendFiles:
+              sendFilesAnywhere(context);
+          }
+        })
+        ..ensureVisualUpdate();
     }
     final focus = s.focus;
     if (focus != null) {
@@ -359,25 +380,51 @@ class _Sidebar extends StatelessWidget {
     final online = s.onlineDevices;
     final offline = s.offlineDevices;
 
-    Widget device(DeviceView d) => _SideItem(
-      selected: place == DevicePlace(d.id),
-      lead: DeviceAvatar(d, size: 28),
-      title: d.name,
-      sub: d.presence == Presence.offline
-          ? [
-              if (d.lastSeenUnix > 0)
-                'Last seen ${formatAgo(d.lastSeenUnix).toLowerCase()}',
-              if (d.queuedJobs > 0) '${d.queuedJobs} queued',
-            ].join(' · ')
-          : d.presence == Presence.found
-          ? 'Connecting…'
-          : 'Online',
-      trailing: d.presence == Presence.offline && d.queuedJobs > 0
-          ? StateChip('${d.queuedJobs}')
-          : null,
-      onTap: () => onGo(DevicePlace(d.id)),
+    // Drop files on a device in the sidebar: its inbox, or its queue while offline.
+    Widget device(DeviceView d) => FileDropZone(
+      onDrop: (paths, _) => s.send(d.id, paths),
+      overlay: (context, _) => IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border.all(color: c.accent, width: 2),
+            borderRadius: BorderRadius.circular(10),
+          ),
+        ),
+      ),
+      child: _deviceItem(d),
     );
 
+    return _build(context, s, c, t, online, offline, device);
+  }
+
+  Widget _deviceItem(DeviceView d) => _SideItem(
+    selected: place == DevicePlace(d.id),
+    lead: DeviceAvatar(d, size: 28),
+    title: d.name,
+    sub: d.presence == Presence.offline
+        ? [
+            if (d.lastSeenUnix > 0)
+              'Last seen ${formatAgo(d.lastSeenUnix).toLowerCase()}',
+            if (d.queuedJobs > 0) '${d.queuedJobs} queued',
+          ].join(' · ')
+        : d.presence == Presence.found
+        ? 'Connecting…'
+        : 'Online',
+    trailing: d.presence == Presence.offline && d.queuedJobs > 0
+        ? StateChip('${d.queuedJobs}')
+        : null,
+    onTap: () => onGo(DevicePlace(d.id)),
+  );
+
+  Widget _build(
+    BuildContext context,
+    AppState s,
+    LdColors c,
+    TextTheme t,
+    List<DeviceView> online,
+    List<DeviceView> offline,
+    Widget Function(DeviceView) device,
+  ) {
     return Container(
       width: LdSize.sidebarWidth,
       decoration: BoxDecoration(

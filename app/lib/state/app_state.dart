@@ -66,6 +66,9 @@ class PlatformCaps {
   final bool background;
 }
 
+/// Something outside the window (tray menu) asks the shell to show.
+enum ShellRequest { transfers, settings, sendFiles }
+
 /// Everything the screens show, rebuilt from [NodeEvent]s.
 class AppState extends ChangeNotifier {
   AppState(this.node, {PlatformCaps? platform})
@@ -404,6 +407,32 @@ class AppState extends ChangeNotifier {
     focus = null;
     notifyListeners();
   }
+
+  /// Set by the tray menu; the shell shows it and calls [clearShellRequest].
+  ShellRequest? shellRequest;
+
+  void requestShell(ShellRequest r) {
+    shellRequest = r;
+    notifyListeners();
+  }
+
+  void clearShellRequest() {
+    shellRequest = null;
+  }
+
+  /// *Pause all transfers* (tray): pauses every job that is running or waiting.
+  Future<void> pauseAll() => _run(() async {
+    for (final j in jobs.values.toList()) {
+      if (j.state == JobState.inProgress || j.state == JobState.waiting) {
+        await node.jobAction(j.id, JobAction.pause);
+      }
+    }
+  });
+
+  /// Jobs that are running, for the tray: `(job, peer name)`.
+  List<JobView> get runningJobs =>
+      jobs.values.where((j) => j.state == JobState.inProgress).toList()
+        ..sort((a, b) => a.createdUnix.compareTo(b.createdUnix));
 
   // -- this device and the group --
 

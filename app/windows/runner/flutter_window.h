@@ -3,6 +3,7 @@
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
@@ -28,6 +29,11 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // "localdrop/window": Dart turns closing into hiding (LocalDrop keeps running in
+  // the tray) with setCloseToTray; the runner reports hiddenToTray when it did.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
+  bool close_to_tray_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

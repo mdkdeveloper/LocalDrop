@@ -8,9 +8,10 @@
 //! | `group.key` | derived group keys (`postcard`); the password is never stored |
 //! | `settings.json` | [`Settings`] |
 //!
-//! Both key files are written with mode `0600` on Unix. On mobile and in the desktop
-//! app the keys move to platform secure storage (docs/security.md#keys), which the app
-//! owns and hands to the node.
+//! Both key files are written with mode `0600` on Unix. With a [`SecretStore`] (the
+//! desktop app uses the system's: Credential Manager / DPAPI, Keychain, Secret Service,
+//! feature `system-keys`) the keys live there instead; key files found from before are
+//! moved into it, and if the store fails the keys stay in files (docs/security.md#keys).
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -298,10 +299,31 @@ pub struct Joined {
     pub settings: Settings,
 }
 
+/// Somewhere safer than a file for the two keys. `name` is `identity.key` or
+/// `group.key`; implementations scope it to the state folder themselves.
+pub trait SecretStore: Send + Sync {
+    /// The secret, or `None` if there is none.
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>>;
+    /// Stores or replaces the secret.
+    fn set(&self, name: &str, secret: &[u8]) -> Result<()>;
+    /// Deletes the secret; missing is fine.
+    fn delete(&self, name: &str) -> Result<()>;
+}
+
 /// The folder holding this device's state.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct StateDir {
     root: PathBuf,
+    vault: Option<std::sync::Arc<dyn SecretStore>>,
+}
+
+impl std::fmt::Debug for StateDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StateDir")
+            .field("root", &self.root)
+            .field("secret_store", &self.vault.is_some())
+            .finish()
+    }
 }
 
 const IDENTITY: &str = "identity.key";
@@ -338,7 +360,32 @@ impl StateDir {
 
     /// A state folder at `root` (created on [`init`](Self::init)).
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            vault: None,
+        }
+    }
+
+    /// Keeps the keys in `store` instead of files.
+    pub fn with_secret_store(mut self, store: std::sync::Arc<dyn SecretStore>) -> Self {
+        self.vault = Some(store);
+        self
+    }
+
+    /// Keeps the keys in the system's secure storage (Windows Credential Manager, which
+    /// encrypts with DPAPI; macOS / iOS Keychain; Secret Service on Linux).
+    #[cfg(all(feature = "system-keys", not(target_os = "android")))]
+    pub fn with_system_keys(self) -> Self {
+        let store = crate::keys::SystemKeys::new(&self.root);
+        self.with_secret_store(std::sync::Arc::new(store))
+    }
+
+    /// Whether the keys are kept in a secret store (`false`: files, or the store failed
+    /// and the keys fell back to files).
+    pub fn keys_in_store(&self) -> bool {
+        self.vault.is_some()
+            && !self.root.join(IDENTITY).exists()
+            && !self.root.join(GROUP).exists()
     }
 
     /// The folder.
@@ -348,7 +395,7 @@ impl StateDir {
 
     /// Whether this device has joined a group.
     pub fn is_joined(&self) -> bool {
-        self.root.join(GROUP).exists() && self.root.join(SETTINGS).exists()
+        self.root.join(SETTINGS).exists() && self.has_secret(GROUP)
     }
 
     /// Joins (or re-joins) a group: derives the key, keeps the existing device identity
@@ -367,7 +414,7 @@ impl StateDir {
             Ok(id) => id,
             Err(_) => {
                 let id = DeviceIdentity::generate();
-                write_private(&self.root.join(IDENTITY), &id.secret_bytes())?;
+                self.write_secret(IDENTITY, &id.secret_bytes())?;
                 id
             }
         };
@@ -386,7 +433,7 @@ impl StateDir {
     /// Loads a joined state.
     pub fn load(&self) -> Result<Joined> {
         let identity = self.read_identity()?;
-        let key: GroupKey = postcard::from_bytes(&std::fs::read(self.root.join(GROUP))?)
+        let key: GroupKey = postcard::from_bytes(&self.read_secret(GROUP)?)
             .map_err(|e| Error::Protocol(format!("group.key: {e}")))?;
         let settings: Settings = serde_json::from_slice(&std::fs::read(self.root.join(SETTINGS))?)
             .map_err(|e| Error::Protocol(format!("settings.json: {e}")))?;
@@ -409,11 +456,14 @@ impl StateDir {
     /// Replaces the stored group key (after a password change).
     pub fn save_key(&self, key: &GroupKey) -> Result<()> {
         let bytes = postcard::to_stdvec(key).map_err(|e| Error::Protocol(e.to_string()))?;
-        write_private(&self.root.join(GROUP), &bytes)
+        self.write_secret(GROUP, &bytes)
     }
 
     /// Deletes the group key (leaving the group); identity and settings stay.
     pub fn forget_group(&self) -> Result<()> {
+        if let Some(v) = &self.vault {
+            v.delete(GROUP)?;
+        }
         match std::fs::remove_file(self.root.join(GROUP)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
@@ -421,9 +471,74 @@ impl StateDir {
     }
 
     fn read_identity(&self) -> Result<DeviceIdentity> {
-        let bytes = std::fs::read(self.root.join(IDENTITY))?;
+        let bytes = self.read_secret(IDENTITY)?;
         let secret: [u8; 32] = bytes.as_slice().try_into().map_err(|_| Error::InvalidKey)?;
         Ok(DeviceIdentity::from_secret_bytes(&secret))
+    }
+}
+
+impl StateDir {
+    fn has_secret(&self, name: &str) -> bool {
+        self.root.join(name).exists()
+            || self
+                .vault
+                .as_ref()
+                .is_some_and(|v| matches!(v.get(name), Ok(Some(_))))
+    }
+
+    /// From the store; a key file left from before is moved into it first.
+    fn read_secret(&self, name: &str) -> Result<Vec<u8>> {
+        let file = self.root.join(name);
+        let Some(v) = &self.vault else {
+            return Ok(std::fs::read(file)?);
+        };
+        match v.get(name) {
+            Ok(Some(bytes)) if !file.exists() => Ok(bytes),
+            Ok(_) => {
+                let bytes = std::fs::read(&file)?;
+                self.move_into_store(v.as_ref(), name, &bytes);
+                Ok(bytes)
+            }
+            Err(e) => {
+                tracing::warn!("secret store unavailable, reading {name} from a file: {e}");
+                Ok(std::fs::read(file)?)
+            }
+        }
+    }
+
+    fn write_secret(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        match &self.vault {
+            Some(v) => {
+                self.move_into_store(v.as_ref(), name, bytes);
+                if self.root.join(name).exists() {
+                    write_private(&self.root.join(name), bytes)?;
+                }
+                Ok(())
+            }
+            None => write_private(&self.root.join(name), bytes),
+        }
+    }
+
+    /// Stores `bytes`, reads them back, then removes the file. On any failure the key
+    /// stays in (or goes to) the file.
+    fn move_into_store(&self, v: &dyn SecretStore, name: &str, bytes: &[u8]) {
+        let file = self.root.join(name);
+        let stored = v
+            .set(name, bytes)
+            .and_then(|()| v.get(name))
+            .is_ok_and(|b| b.as_deref() == Some(bytes));
+        if stored {
+            if let Err(e) = std::fs::remove_file(&file)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("couldn't remove {name} after moving it: {e}");
+            }
+        } else {
+            tracing::warn!("secret store refused {name}; keeping it in a file");
+            if let Err(e) = write_private(&file, bytes) {
+                tracing::warn!("couldn't write {name}: {e}");
+            }
+        }
     }
 }
 
@@ -517,6 +632,108 @@ mod tests {
 
         d.forget_group().unwrap();
         assert!(!d.is_joined());
+        std::fs::remove_dir_all(d.path()).unwrap();
+    }
+
+    #[derive(Default)]
+    struct MemStore {
+        map: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+        broken: std::sync::atomic::AtomicBool,
+    }
+
+    impl SecretStore for MemStore {
+        fn get(&self, name: &str) -> Result<Option<Vec<u8>>> {
+            if self.broken.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::Protocol("locked".into()));
+            }
+            Ok(self.map.lock().unwrap().get(name).cloned())
+        }
+        fn set(&self, name: &str, secret: &[u8]) -> Result<()> {
+            if self.broken.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::Protocol("locked".into()));
+            }
+            self.map
+                .lock()
+                .unwrap()
+                .insert(name.to_owned(), secret.to_vec());
+            Ok(())
+        }
+        fn delete(&self, name: &str) -> Result<()> {
+            self.map.lock().unwrap().remove(name);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn keys_move_into_a_secret_store_and_back_out_on_failure() {
+        let files = dir();
+        let joined = files
+            .init(
+                "home",
+                "pw",
+                |g| Settings::new("x", g.name()),
+                KdfParams::INSECURE_TEST,
+            )
+            .unwrap();
+        assert!(files.path().join(GROUP).exists());
+
+        // Opening with a store moves both key files into it.
+        let store = std::sync::Arc::new(MemStore::default());
+        let d = StateDir::new(files.path()).with_secret_store(store.clone());
+        let loaded = d.load().unwrap();
+        assert_eq!(loaded.identity.device_id(), joined.identity.device_id());
+        assert!(d.keys_in_store());
+        assert!(!d.path().join(IDENTITY).exists() && !d.path().join(GROUP).exists());
+        assert!(d.is_joined());
+        let again = d.load().unwrap();
+        assert_eq!(again.key.fingerprint(), joined.key.fingerprint());
+
+        // A password change goes to the store; leaving deletes it there.
+        let key = GroupKey::derive(
+            &GroupConfig::new("home").unwrap(),
+            "new-pw",
+            KdfParams::INSECURE_TEST,
+        )
+        .unwrap();
+        d.save_key(&key).unwrap();
+        assert!(!d.path().join(GROUP).exists());
+        assert_eq!(d.load().unwrap().key.fingerprint(), key.fingerprint());
+        d.forget_group().unwrap();
+        assert!(!d.is_joined());
+
+        // A store that fails keeps new keys in files.
+        store
+            .broken
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        d.save_key(&key).unwrap();
+        assert!(d.path().join(GROUP).exists());
+        assert!(!d.keys_in_store());
+        std::fs::remove_dir_all(d.path()).unwrap();
+    }
+
+    /// Uses the real system store; run by hand on a desktop:
+    /// `cargo test -p localdrop-node --features system-keys -- --ignored system_keys`.
+    #[cfg(all(feature = "system-keys", not(target_os = "android")))]
+    #[test]
+    #[ignore = "touches the user's real credential store"]
+    fn system_keys_round_trip() {
+        let d = dir().with_system_keys();
+        let a = d
+            .init(
+                "home",
+                "pw",
+                |g| Settings::new("x", g.name()),
+                KdfParams::INSECURE_TEST,
+            )
+            .unwrap();
+        assert!(d.keys_in_store(), "keys fell back to files");
+        let b = d.load().unwrap();
+        assert_eq!(a.identity.device_id(), b.identity.device_id());
+        d.forget_group().unwrap();
+        assert!(!d.is_joined());
+        crate::keys::SystemKeys::new(d.path())
+            .delete(IDENTITY)
+            .unwrap();
         std::fs::remove_dir_all(d.path()).unwrap();
     }
 

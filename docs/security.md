@@ -31,8 +31,7 @@
 ### Device identity
 
 - Ed25519 keypair generated on first launch; secret stored in platform secure storage
-  (Keychain on iOS/macOS, Keystore-wrapped on Android, DPAPI on Windows, Secret Service
-  or a `0600` file on Linux).
+  (see [Key storage](#key-storage)).
 - `DeviceId = BLAKE3-derive-key("localdrop/v1/device-id", public_key)[..16]`.
 - The TLS certificate is self-signed with this key; peers verify the certificate key,
   not a CA chain.
@@ -53,6 +52,28 @@ fingerprint = hex(k_fp[0..2]) "-" hex(k_fp[2..4])
   including the group name means two groups with the same password still get different keys.
 - The Argon2 parameters are part of protocol v1 — changing them changes every key.
 - The password is never persisted; `GroupKey` is (in secure storage) and zeroized in memory on drop.
+
+### Key storage
+
+`StateDir` reads and writes both secrets (`identity.key`, `group.key`) through a
+`SecretStore`. On desktop the app uses the system one (`StateDir::with_system_keys`,
+feature `system-keys`, crate `keyring`):
+
+| Platform | Store |
+|---|---|
+| Windows | Credential Manager, encrypted with DPAPI for the user |
+| macOS | login Keychain |
+| Linux | Secret Service (GNOME Keyring, KWallet) over D-Bus |
+| Android, iOS | M6c / M6d (Keystore, Keychain) |
+
+Entries are named `<secret> <state dir>` under the service `LocalDrop`, so two state
+folders (a test instance) don't share keys.
+
+- **Migration.** A key file found next to `settings.json` is moved into the store: write,
+  read back, then delete the file. If the store refuses, the file stays.
+- **Fallback.** Without a working store (no Secret Service on a headless Linux box) keys
+  are written as `0600` files in the state folder, as before. The CLI always uses files.
+- *Leave group* deletes the group key from the store as well.
 
 ## Discovery privacy
 

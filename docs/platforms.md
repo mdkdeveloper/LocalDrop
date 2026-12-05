@@ -46,8 +46,14 @@ request and iOS apps have no trash API, so on mobile "Trash" means the **app tra
 - Networks marked *Public* block inbound by default — show a hint in the UI.
 - Hyper-V / WSL / Docker create `vEthernet` adapters; they are ignored by default
   ([networks.md](networks.md#interfaces)).
-- Drag & drop of files and folders onto the window (Flutter `desktop_drop` or native
-  `IDropTarget`); "Send to → LocalDrop" shortcut later.
+- Drag & drop of files and folders onto the window through `desktop_drop`; "Send to →
+  LocalDrop" shortcut later.
+- One instance per user: a named mutex (`Local\LocalDrop.SingleInstance`) in the
+  runner; a second start shows the running window and exits. `LOCALDROP_MULTI=1` allows a
+  second instance for testing (with another `LOCALDROP_HOME`).
+- Keys live in Credential Manager (DPAPI) as `identity.key <state dir>` and
+  `group.key <state dir>` under the service `LocalDrop`
+  ([security.md](security.md#key-storage)).
 
 ## Linux
 
@@ -72,9 +78,36 @@ can still deliver. Tray menu:
 - *Open LocalDrop*, *Send files…*, *Pause all transfers*, *Settings*;
 - *Quit* (queued jobs wait until the app runs again).
 
-System notifications: incoming request (Decline / Review), job finished, untrusted
-network (Not now / Trust), a device with queued files is back. Clicking one opens the
-matching screen.
+Before joining, the menu has only *Open LocalDrop* and *Quit*. A left click on the icon
+opens the window, a right click the menu (on Linux the panel keeps clicks and always
+opens the menu; GNOME shows the icon only with the AppIndicator extension). The menu is rebuilt at most once a second, and
+only when its lines change.
+
+Closing the window hides it only when the device has joined and **Run in background** is
+on; otherwise it quits. On Windows the runner handles `WM_CLOSE` itself (channel
+`localdrop/window`, `setCloseToTray`) because the window plugin's close event does not
+reach Dart there; the first time, a notification says LocalDrop is still running. *Quit*
+in the tray closes the node (5 s at most) and exits.
+
+**Start at login** registers the app with `--hidden` (`launch_at_startup`: the `Run` key
+on Windows, an autostart `.desktop` file on Linux, `SMAppService` on macOS 13+). With
+`--hidden` the window stays hidden when the device has joined, and shows when it hasn't.
+`SMAppService` passes no arguments, so on macOS the window still opens at login; hiding
+it there needs a check of how the app was launched (open).
+
+System notifications (`flutter_local_notifications`): incoming request (Decline /
+Review), job finished, untrusted network (Not now / Trust), a device with queued files is
+back. Clicking one opens the matching screen; buttons run their action. They are not
+shown while the window is in front, where the app shows its own banners. Which events
+notify and the user's switches are in `state/notifications.dart` (M6a).
+
+### Drag & drop
+
+- Onto a device in the sidebar: send to its inbox (queued if it is offline).
+- Onto a device page (`d-drop`): a layer with its Inbox and the shared folders it may
+  upload into (the live list when online, the cached one when offline); dropping
+  elsewhere on the page uses the inbox, or the page's queue target when offline.
+- Onto another device's folder: upload into that folder, if it allows uploads.
 
 ## Empty states
 

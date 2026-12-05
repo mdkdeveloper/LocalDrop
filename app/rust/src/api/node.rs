@@ -821,10 +821,19 @@ pub fn default_home() -> String {
     StateDir::default_location().to_string_lossy().into_owned()
 }
 
+/// The state folder with the keys in the system's secure storage (Android: files until
+/// the Keystore wrapper of M6c).
+fn state_dir(home: String) -> StateDir {
+    let dir = StateDir::new(home);
+    #[cfg(not(target_os = "android"))]
+    let dir = dir.with_system_keys();
+    dir
+}
+
 /// Whether this device has joined a group in `home`.
 #[frb(sync)]
 pub fn is_joined(home: String) -> bool {
-    StateDir::new(home).is_joined()
+    state_dir(home).is_joined()
 }
 
 /// The join form: derives the key (Argon2id, ~0.5 s) and saves the state.
@@ -838,7 +847,7 @@ pub async fn join_group(
     on_rt(async move {
         tokio::task::spawn_blocking(move || {
             ln::join_group(
-                &StateDir::new(home),
+                &state_dir(home),
                 &group_name,
                 &password,
                 &device_name,
@@ -866,7 +875,7 @@ impl LdNode {
     /// Opens the node of a joined state folder (not started yet).
     pub async fn open(home: String) -> Result<LdNode> {
         // Node::open spawns nothing; it only needs the runtime later for `start`.
-        let (node, rx) = Node::open_persistent(StateDir::new(home))?;
+        let (node, rx) = Node::open_persistent(state_dir(home))?;
         Ok(LdNode {
             node: Arc::new(node),
             events: Mutex::new(Some(rx)),

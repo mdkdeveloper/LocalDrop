@@ -26,6 +26,17 @@ fs4.workspace = true
 [features]
 # Scripted events for UI work without a network (see docs/node-api.md).
 fake = []
+# Keys in the system's secure storage (`StateDir::with_system_keys`); used by the app.
+system-keys = ["dep:keyring"]
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", optional = true, features = ["windows-native"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+keyring = { version = "3.6", optional = true, features = ["apple-native"] }
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+keyring = { version = "3.6", optional = true, features = ["sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }
