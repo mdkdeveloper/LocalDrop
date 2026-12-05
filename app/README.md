@@ -14,9 +14,16 @@ flutter run -d windows                                   # real node (needs Rust
 flutter run -d windows --dart-define=LOCALDROP_HOME=C:/tmp/ld-app   # separate state folder
 flutter run -d chrome --dart-define=NODE=fake            # scripted demo, also on web
 flutter run -d windows --dart-define=NODE=fake --dart-define=FAKE_SPEED=4
+flutter run -d windows -a --hidden                       # as started at login
 flutter analyze
 flutter test
 ```
+
+Only one LocalDrop runs per user on Windows; set `LOCALDROP_MULTI=1` to start a second
+one (with its own `LOCALDROP_HOME`) for testing.
+
+Linux builds need `libdbus-1-dev` (keys in Secret Service) besides Flutter's GTK 3
+packages.
 
 On Windows, Flutter plugins need symlinks: turn on **Developer Mode**
 (`start ms-settings:developers`) once, or `flutter build windows` stops with
@@ -47,6 +54,8 @@ lib/
   src/rust/            GENERATED bindings (flutter_rust_bridge_codegen)
   state/app_state.dart AppState: builds devices, jobs and pending dialogs from events
   state/notifications.dart which events become system notifications
+  platform/desktop.dart tray menu, system notifications, login item, close to tray
+assets/tray.png        tray icon (and @2x)
   theme/
     tokens.g.dart      colour tokens, GENERATED from ../design/tokens.json
     theme.dart         ThemeData from the tokens; `context.ld.accent`
@@ -83,6 +92,9 @@ tool/gen_tokens.dart   regenerates tokens.g.dart
 | Backups | `backups`, `d-backups`, `restore`, `clear-backups` | sets per folder, restore set or file, delete, clear all |
 | Settings | `settings`, `d-general`, `d-defaults` | receive folder and the one for offline queues, accepting files, theme, notification switches, backups, folder defaults |
 | Device details | `d-device`, `device` | accept policy and receive folders per device, forget |
+| Tray, notifications | `d-tray` | desktop: devices with progress, pause all, send files…, settings, quit |
+| Drop | `d-drop` | desktop: drop files on a device, its page (inbox or a folder) or a remote folder |
 
 Not yet: the Inter font (system font for now), the design's own icon set (Material
-icons for now), drag & drop (M6). File and folder pickers use `file_selector`.
+icons for now), Android and iOS integrations (M6c, M6d). File and folder pickers use
+`file_selector`; drag & drop `desktop_drop`; tray `tray_manager` / `window_manager`.

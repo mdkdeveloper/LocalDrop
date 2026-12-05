@@ -39,6 +39,12 @@ let (node, events) = Node::new(config, identity, group, group_key, store);
 Joining is building the key (`GroupKey::derive`, 0.3–1 s, run off the UI thread) and
 creating the node; screens `join` / `d-join`.
 
+`StateDir::new(dir)` keeps settings and keys in one folder; keys are `0600` files.
+`.with_system_keys()` (feature `system-keys`, desktop) keeps them in the system key store
+instead, and `.with_secret_store(store)` takes any `SecretStore` (`get` / `set` /
+`delete` by name), e.g. a test double. See
+[security.md](security.md#key-storage).
+
 ## Commands
 
 ### Lifecycle and group

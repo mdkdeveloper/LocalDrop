@@ -14,6 +14,8 @@ mod connections;
 mod events;
 #[cfg(feature = "fake")]
 pub mod fake;
+#[cfg(all(feature = "system-keys", not(target_os = "android")))]
+mod keys;
 mod manifest;
 mod network;
 mod outbox;
@@ -46,8 +48,8 @@ pub use localdrop_protocol::{DeleteMode, EntryKind, FileFailReason, ShareInfo, S
 pub use localdrop_store::{Direction, JobState};
 use localdrop_store::{Job, SourceStorage, Store};
 pub use settings::{
-    AppPrefs, DeviceFolders, NetworkSelection, NotifyPrefs, OnNewNetwork, PeerShares, Settings,
-    StateDir, ThemeMode,
+    AppPrefs, DeviceFolders, NetworkSelection, NotifyPrefs, OnNewNetwork, PeerShares, SecretStore,
+    Settings, StateDir, ThemeMode,
 };
 use tokio::sync::mpsc;
 

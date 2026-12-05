@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../node/models.dart';
 import '../theme/theme.dart';
+import 'drop.dart';
 import 'format.dart';
 import 'remote_browser.dart';
 import 'send_ahead.dart';
@@ -35,14 +36,28 @@ class _DeviceScreenState extends State<DeviceScreen> {
     final s = AppScope.of(context);
     final d = s.devices[id];
     if (d == null) return const SizedBox.shrink();
-    final t = Theme.of(context).textTheme;
-    final c = context.ld;
     final queued = s
         .activeJobs(Direction.outgoing)
         .where((j) => j.peer == id)
         .toList();
     final online = d.presence == Presence.online;
 
+    return DeviceDropZone(
+      device: id,
+      fallback: online ? inboxTarget : target,
+      child: _body(context, d, queued, online),
+    );
+  }
+
+  Widget _body(
+    BuildContext context,
+    DeviceView d,
+    List<JobView> queued,
+    bool online,
+  ) {
+    final id = widget.id;
+    final t = Theme.of(context).textTheme;
+    final c = context.ld;
     return ListView(
       padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
       children: [

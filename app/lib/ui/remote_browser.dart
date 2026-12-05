@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../node/models.dart';
 import '../theme/theme.dart';
+import 'drop.dart';
 import 'folders_screen.dart';
 import 'format.dart';
 import 'widgets.dart';
@@ -237,6 +238,11 @@ class _RemoteFolderScreenState extends State<RemoteFolderScreen> {
       s.reportError("This platform can't pick files here.");
       return;
     }
+    await _uploadPaths(paths);
+  }
+
+  Future<void> _uploadPaths(List<String> paths) async {
+    final s = AppScope.of(context);
     if (paths.isEmpty) return;
     try {
       await s.node.sendToShare(
@@ -260,6 +266,25 @@ class _RemoteFolderScreenState extends State<RemoteFolderScreen> {
       ...widget.path.split('/').where((x) => x.isNotEmpty),
     ];
     final entries = _entries;
+    return FileDropZone(
+      enabled: p.upload,
+      onDrop: (paths, _) => _uploadPaths(paths),
+      overlay: (context, _) => DropLayer(
+        title: 'Drop to upload into ${crumbs.join(' / ')}',
+        hint: 'On ${AppScope.of(context).nameOf(widget.device)}',
+      ),
+      child: _scaffold(context, t, c, p, crumbs, entries),
+    );
+  }
+
+  Widget _scaffold(
+    BuildContext context,
+    TextTheme t,
+    LdColors c,
+    Perms p,
+    List<String> crumbs,
+    List<RemoteEntry>? entries,
+  ) {
     return Scaffold(
       appBar: AppBar(
         title: Column(
