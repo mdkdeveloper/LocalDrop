@@ -35,17 +35,20 @@ class SystemNotifier {
     try {
       _ready =
           await _plugin.initialize(
-            settings: const InitializationSettings(
-              android: AndroidInitializationSettings(
+            settings: InitializationSettings(
+              android: const AndroidInitializationSettings(
                 '@drawable/ic_notification',
               ),
-              windows: WindowsInitializationSettings(
+              windows: const WindowsInitializationSettings(
                 appName: 'LocalDrop',
                 appUserModelId: 'LocalDrop.LocalDrop',
                 guid: 'c49415fe-185c-4c1c-900e-0cffc6331154',
               ),
-              linux: LinuxInitializationSettings(defaultActionName: 'Open'),
-              macOS: DarwinInitializationSettings(),
+              linux: LinuxInitializationSettings(
+                defaultActionName: 'Open',
+                defaultIcon: AssetsLinuxIcon('assets/tray@2x.png'),
+              ),
+              macOS: const DarwinInitializationSettings(),
             ),
             onDidReceiveNotificationResponse: _onResponse,
           ) ??

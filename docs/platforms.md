@@ -73,6 +73,11 @@ request and iOS apps have no trash API, so on mobile "Trash" means the **app tra
 - `mdns-sd` binds UDP 5353 alongside Avahi (SO_REUSEPORT). If that fails, fall back to
   broadcast.
 - Distribution: AppImage / Flatpak (Flatpak needs `--share=network`).
+- App icon and desktop entry: `app/linux/packaging` holds the icon in hicolor sizes and
+  `dev.localdrop.localdrop.desktop`; the build copies them into the bundle's `data/`.
+  The runner sets the window icon from there; a package installs them under
+  `/usr/share/icons/hicolor` and `/usr/share/applications`, which Wayland needs (the
+  compositor finds the icon through the `.desktop` file named after the application ID).
 
 ## macOS
 
