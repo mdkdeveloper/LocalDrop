@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:localdrop/ui/device_browser.dart';
 import 'package:localdrop/node/fake_node.dart';
 import 'package:localdrop/node/models.dart';
 import 'package:localdrop/ui/networks.dart';
@@ -179,7 +180,8 @@ void main() {
       await tester.tap(find.text('Desk PC found  ›'));
       await settle(tester);
       expect(find.text('Desk PC'), findsWidgets);
-      expect(find.text('Queued for this device'.toUpperCase()), findsOneWidget);
+      // Its folders, next to this computer's (`d-split`).
+      expect(find.byType(DeviceBrowser), findsOneWidget);
     });
 
     testWidgets('discovery off on a device page', (tester) async {

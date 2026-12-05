@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:localdrop/node/fake_node.dart';
 import 'package:localdrop/node/models.dart';
+import 'package:localdrop/ui/device_browser.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'widget_test.dart' show join, pumpApp;
@@ -78,6 +81,96 @@ void main() {
     );
     expect(page.entries.map((e) => e.name), isNot(contains('IMG_0001.jpg')));
   });
+
+  testWidgets(
+    'desktop: my folders on the left, the laptop\'s on the right, in place',
+    (tester) async {
+      final state = await pumpApp(tester, size: const Size(1400, 900));
+      await join(tester);
+      await tester.tap(find.text('Decline'));
+      await tester.pumpAndSettle();
+      final mine = Directory.systemTemp.createTempSync('ld-split-');
+      addTearDown(() => mine.deleteSync(recursive: true));
+      File('${mine.path}${Platform.pathSeparator}report.pdf')
+          .writeAsStringSync('x');
+      await state.node.addShare(
+        'Work',
+        mine.path,
+        const [],
+        const ShareOverrides(),
+      );
+
+      await tester.tap(find.text('Work laptop').first);
+      await tester.pumpAndSettle();
+      // Split view: this computer on the left, the laptop on the right.
+      expect(find.byType(DeviceBrowser), findsOneWidget);
+      expect(find.byKey(const Key('local-shared')), findsOneWidget);
+      expect(find.byKey(const Key('remote-share-Photos')), findsOneWidget);
+      expect(find.byKey(const Key('remote-inbox')), findsOneWidget);
+
+      // Folders of the laptop open inside the pane, not as a new page.
+      await tester.tap(find.byKey(const Key('remote-share-Photos')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('entry-2024')));
+      await tester.pumpAndSettle();
+      expect(find.text('IMG_0001.jpg'), findsOneWidget);
+      expect(find.byType(DeviceBrowser), findsOneWidget);
+      expect(find.byType(BackButton), findsNothing);
+
+      // My shared folder on the left.
+      await tester.tap(find.byKey(const Key('local-shared')));
+      await tester.pumpAndSettle();
+      // Real file system reads: let them run outside the fake clock.
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const Key('local-share-Work')));
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      });
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('local-entry-report.pdf')), findsOneWidget);
+
+      // Download a laptop file into it.
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('entry-IMG_0001.jpg')),
+          matching: find.byType(Checkbox),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('download-here')));
+      await tester.pumpAndSettle();
+      final jobs = await state.node.jobs();
+      expect(
+        jobs.where(
+          (j) => j.direction == Direction.incoming && j.name == 'IMG_0001.jpg',
+        ),
+        isNotEmpty,
+      );
+
+      // Send my file into the laptop's 2024 folder.
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('local-entry-report.pdf')),
+          matching: find.byType(Checkbox),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('send-there')));
+      await tester.pumpAndSettle();
+      expect(
+        (await state.node.jobs()).where(
+          (j) => j.direction == Direction.outgoing && j.name == 'report.pdf',
+        ),
+        isNotEmpty,
+      );
+
+      // Remote only.
+      await tester.tap(find.text('Remote'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('local-shared')), findsNothing);
+      expect(find.text('IMG_0001.jpg'), findsOneWidget);
+      browseMode.value = BrowseMode.split;
+    },
+  );
 
   testWidgets('backups: restore keeps the set, delete removes it', (
     tester,

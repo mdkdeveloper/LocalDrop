@@ -12,14 +12,17 @@ import '../platform/android.dart'
         pickAndroidFiles,
         pickAndroidFolder;
 import '../theme/theme.dart';
+import 'device_browser.dart';
+import 'dialogs.dart' show isWide;
 import 'drop.dart';
 import 'format.dart';
 import 'remote_browser.dart';
 import 'send_ahead.dart';
 import 'widgets.dart';
 
-/// One device: what's queued for it and (from M4) its shared folders
-/// (wireframes `d-remote`, `d-offline`, `files-offline`).
+/// One device: on desktop while it is online, [DeviceBrowser] (`d-remote`, `d-split`);
+/// otherwise what's queued for it and its shared folders (`files-root`, `d-offline`,
+/// `files-offline`).
 class DeviceScreen extends StatefulWidget {
   const DeviceScreen(this.id, {super.key});
   final String id;
@@ -49,6 +52,8 @@ class _DeviceScreenState extends State<DeviceScreen> {
         .where((j) => j.peer == id)
         .toList();
     final online = d.presence == Presence.online;
+    // Desktop: its folders open in place, next to this computer's (`d-split`).
+    if (online && isWide(context)) return DeviceBrowser(id);
 
     return DeviceDropZone(
       device: id,
