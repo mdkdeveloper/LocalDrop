@@ -42,6 +42,21 @@ abstract class NodeClient {
 
   Future<void> setInboxDir(String dir);
 
+  /// Where files from senders' offline queues land; `null` = like the inbox.
+  Future<String?> deferredInboxDir();
+
+  Future<void> setDeferredInboxDir(String? dir);
+
+  /// Accept policy for devices without their own (*Accepting files*).
+  Future<AcceptPolicy> defaultAccept();
+
+  Future<void> setDefaultAccept(AcceptPolicy policy);
+
+  /// Theme, startup and notification settings (stored by the node).
+  Future<AppPrefs> appPrefs();
+
+  Future<void> setAppPrefs(AppPrefs prefs);
+
   Future<void> jobAction(String id, JobAction action);
 
   Future<void> answerRequest(
@@ -97,6 +112,11 @@ abstract class NodeClient {
 
   /// `null` = like the app default.
   Future<void> setDeviceAccept(String device, AcceptPolicy? policy);
+
+  /// A device's own receive folders (*Where its files go*).
+  Future<DeviceFolders> deviceFolders(String device);
+
+  Future<void> setDeviceFolders(String device, DeviceFolders folders);
 
   /// Forgets a device and its pinned key; its queued jobs are cancelled.
   Future<void> forgetDevice(String device);

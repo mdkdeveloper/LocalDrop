@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'node/models.dart' show ThemePref;
 import 'state/app_state.dart';
 import 'theme/theme.dart';
 import 'ui/join_screen.dart';
@@ -25,20 +26,27 @@ class LocalDropApp extends StatelessWidget {
   final ThemeMode themeMode;
 
   @override
-  Widget build(BuildContext context) {
-    return AppScope(
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: state.theme,
+    builder: (context, theme, _) => AppScope(
       state: state,
       child: MaterialApp(
         title: 'LocalDrop',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(Brightness.light),
         darkTheme: buildTheme(Brightness.dark),
-        themeMode: themeMode,
+        themeMode: themeMode != ThemeMode.system
+            ? themeMode
+            : switch (theme) {
+                ThemePref.system => ThemeMode.system,
+                ThemePref.light => ThemeMode.light,
+                ThemePref.dark => ThemeMode.dark,
+              },
         home: Builder(
           builder: (context) =>
               AppScope.of(context).joined ? const Shell() : const JoinScreen(),
         ),
       ),
-    );
-  }
+    ),
+  );
 }

@@ -246,6 +246,7 @@ impl Shared {
                 deferred_inbox_dir: None,
                 job_subfolder: true,
                 accept: localdrop_core::AcceptSettings::default(),
+                per_device: HashMap::new(),
             }),
             limits: Limits::default(),
             run: tokio::sync::Mutex::new(Runtime::default()),

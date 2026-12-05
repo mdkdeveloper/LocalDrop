@@ -129,6 +129,78 @@ class RustNode implements NodeClient {
       _sync(() => _n.setInboxDir(dir: dir));
 
   @override
+  Future<String?> deferredInboxDir() async =>
+      _sync(() => _n.deferredInboxDir());
+
+  @override
+  Future<void> setDeferredInboxDir(String? dir) async =>
+      _sync(() => _n.setDeferredInboxDir(dir: dir));
+
+  @override
+  Future<AcceptPolicy> defaultAccept() async =>
+      AcceptPolicy.values.byName(_sync(() => _n.defaultAccept()).name);
+
+  @override
+  Future<void> setDefaultAccept(AcceptPolicy policy) async => _sync(
+    () => _n.setDefaultAccept(
+      policy: rs.AcceptPolicyDto.values.byName(policy.name),
+    ),
+  );
+
+  @override
+  Future<AppPrefs> appPrefs() async {
+    final p = _sync(() => _n.appPrefs());
+    return AppPrefs(
+      theme: ThemePref.values.byName(p.theme.name),
+      launchAtLogin: p.launchAtLogin,
+      runInBackground: p.runInBackground,
+      notify: NotifyPrefs(
+        incoming: p.notifyIncoming,
+        finished: p.notifyFinished,
+        failed: p.notifyFailed,
+        untrustedNetwork: p.notifyUntrustedNetwork,
+        deviceBack: p.notifyDeviceBack,
+      ),
+    );
+  }
+
+  @override
+  Future<void> setAppPrefs(AppPrefs p) async => _sync(
+    () => _n.setAppPrefs(
+      prefs: rs.AppPrefsDto(
+        theme: rs.ThemeModeDto.values.byName(p.theme.name),
+        launchAtLogin: p.launchAtLogin,
+        runInBackground: p.runInBackground,
+        notifyIncoming: p.notify.incoming,
+        notifyFinished: p.notify.finished,
+        notifyFailed: p.notify.failed,
+        notifyUntrustedNetwork: p.notify.untrustedNetwork,
+        notifyDeviceBack: p.notify.deviceBack,
+      ),
+    ),
+  );
+
+  @override
+  Future<DeviceFolders> deviceFolders(String device) async {
+    final f = _sync(() => _n.deviceFolders(device: device));
+    return DeviceFolders(
+      inboxDir: f.inboxDir,
+      deferredInboxDir: f.deferredInboxDir,
+    );
+  }
+
+  @override
+  Future<void> setDeviceFolders(String device, DeviceFolders f) async => _sync(
+    () => _n.setDeviceFolders(
+      device: device,
+      folders: rs.DeviceFoldersDto(
+        inboxDir: f.inboxDir,
+        deferredInboxDir: f.deferredInboxDir,
+      ),
+    ),
+  );
+
+  @override
   Future<void> jobAction(String id, JobAction action) async => _sync(
     () => _n.jobAction(
       id: id,

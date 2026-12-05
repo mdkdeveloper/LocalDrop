@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../node/models.dart';
 import '../theme/theme.dart';
+import 'app_settings.dart';
 import 'dialogs.dart';
 import 'format.dart';
 import 'group_screens.dart' show shortId;
@@ -130,8 +131,8 @@ Future<void> showDeviceDetails(BuildContext context, String id) {
       context: context,
       builder: (_) => Dialog(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Padding(
+          constraints: const BoxConstraints(maxWidth: 900),
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(28),
             child: DeviceDetails(id),
           ),
@@ -166,12 +167,8 @@ class DeviceDetails extends StatelessWidget {
       return Text('This device was forgotten.', style: t.bodyMedium);
     }
     final wide = isWide(context);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (wide)
-          Row(
+    final head = wide
+        ? Row(
             children: [
               DeviceAvatar(d, size: 44),
               const SizedBox(width: 14),
@@ -186,77 +183,124 @@ class DeviceDetails extends StatelessWidget {
               ),
             ],
           )
-        else
-          Text(_presence(d), style: t.bodySmall),
-        const SectionLabel('Accept files from it'),
-        Card(
-          child: RadioGroup<AcceptPolicy?>(
-            groupValue: d.acceptOverride,
-            onChanged: (v) => s.setDeviceAccept(id, v),
-            child: const Column(
-              children: [
-                RadioListTile<AcceptPolicy?>(
-                  value: null,
-                  title: Text('Like the app default'),
+        : Text(_presence(d), style: t.bodySmall);
+    final settings = [
+      const SectionLabel('Accept files from it'),
+      Card(
+        child: RadioGroup<AcceptPolicy?>(
+          groupValue: d.acceptOverride,
+          onChanged: (v) => s.setDeviceAccept(id, v),
+          child: Column(
+            children: [
+              RadioListTile<AcceptPolicy?>(
+                key: const Key('device-accept-default'),
+                value: null,
+                title: const Text('Like the app default'),
+                subtitle: Text(
+                  s.defaultAccept == AcceptPolicy.ask
+                      ? 'Now: ask every time'
+                      : 'Now: automatically',
                 ),
-                RadioListTile<AcceptPolicy?>(
-                  value: AcceptPolicy.autoAccept,
-                  title: Text('Always automatically'),
-                ),
-                RadioListTile<AcceptPolicy?>(
-                  value: AcceptPolicy.ask,
-                  title: Text('Ask me every time'),
-                  subtitle: Text('Requests wait up to 10 min'),
-                ),
-              ],
-            ),
+              ),
+              const RadioListTile<AcceptPolicy?>(
+                value: AcceptPolicy.autoAccept,
+                title: Text('Always automatically'),
+              ),
+              const RadioListTile<AcceptPolicy?>(
+                value: AcceptPolicy.ask,
+                title: Text('Ask me every time'),
+                subtitle: Text('Requests wait up to 10 min'),
+              ),
+            ],
           ),
         ),
-        const SectionLabel('About'),
-        GroupCard(
-          children: [
-            ListTile(
-              dense: true,
-              title: const Text('Device ID'),
-              trailing: Text(shortId(d.id), style: t.bodyMedium),
+      ),
+      const SectionLabel('Where its files go'),
+      DeviceFoldersSection(id),
+    ];
+    final about = [
+      const SectionLabel('About'),
+      GroupCard(
+        children: [
+          ListTile(
+            dense: true,
+            title: const Text('Device ID'),
+            trailing: Text(shortId(d.id), style: t.bodyMedium),
+          ),
+          ListTile(
+            dense: true,
+            title: const Text('Last seen'),
+            trailing: Text(
+              d.presence == Presence.offline
+                  ? formatAgo(d.lastSeenUnix)
+                  : 'Now',
+              style: t.bodyMedium,
             ),
-            ListTile(
-              dense: true,
-              title: const Text('Last seen'),
-              trailing: Text(
-                d.presence == Presence.offline
-                    ? formatAgo(d.lastSeenUnix)
-                    : 'Now',
-                style: t.bodyMedium,
+          ),
+          ListTile(
+            dense: true,
+            title: const Text('Send queue'),
+            trailing: Text(
+              d.queuedJobs == 0 ? 'Empty' : '${d.queuedJobs} queued',
+              style: t.bodyMedium,
+            ),
+          ),
+        ],
+      ),
+    ];
+    final actions = Row(
+      children: [
+        TextButton(
+          key: const Key('forget-device'),
+          style: TextButton.styleFrom(foregroundColor: c.danger),
+          onPressed: () => _forget(context, d),
+          child: const Text('Forget device'),
+        ),
+        const Spacer(),
+        if (wide)
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close'),
+          ),
+      ],
+    );
+    if (!wide) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          head,
+          ...settings,
+          ...about,
+          const SizedBox(height: 16),
+          actions,
+        ],
+      );
+    }
+    // `d-device`: the device on the left, what to do with its files on the right.
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [head, ...about],
               ),
             ),
-            ListTile(
-              dense: true,
-              title: const Text('Send queue'),
-              trailing: Text(
-                d.queuedJobs == 0 ? 'Empty' : '${d.queuedJobs} queued',
-                style: t.bodyMedium,
+            const SizedBox(width: 28),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: settings,
               ),
             ),
           ],
         ),
         const SizedBox(height: 16),
-        Row(
-          children: [
-            TextButton(
-              key: const Key('forget-device'),
-              style: TextButton.styleFrom(foregroundColor: c.danger),
-              onPressed: () => _forget(context, d),
-              child: const Text('Forget device'),
-            ),
-            const Spacer(),
-            if (wide)
-              FilledButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('Close'),
-              ),
-          ],
-        ),
+        actions,
       ],
     );
   }

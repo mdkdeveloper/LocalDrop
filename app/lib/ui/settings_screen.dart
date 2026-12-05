@@ -2,7 +2,9 @@ import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
+import '../node/models.dart';
 import '../theme/theme.dart';
+import 'app_settings.dart';
 import 'backups_screen.dart';
 import 'dialogs.dart';
 import 'folders_screen.dart';
@@ -11,8 +13,8 @@ import 'known_devices.dart';
 import 'networks.dart';
 import 'widgets.dart';
 
-/// Settings tabs that exist so far; receive folders, notifications and more come
-/// with M3 and M6.
+/// Settings tabs. *General* holds receiving, accepting, startup and notifications
+/// (`d-general`, `d-defaults`); folder defaults and backups open from there.
 enum SettingsTab { general, devices, networks }
 
 /// Settings (wireframes `settings`, `d-settings`): a list on phones, tabs on desktop.
@@ -148,13 +150,38 @@ class _PhoneList extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 12),
-        Text(
-          'Notifications and more settings come with later milestones.',
-          style: t.bodySmall,
+        GroupCard(
+          children: [
+            tile(
+              'settings-app',
+              Icons.notifications_none,
+              'Notifications and app',
+              _notifySummary(s.prefs.notify),
+              () => openAppSettingsPage(context),
+            ),
+          ],
         ),
+        const SizedBox(height: 4),
+        const SectionLabel('Accepting files'),
+        const AcceptDefaultCard(),
       ],
     );
   }
+}
+
+String _notifySummary(NotifyPrefs n) {
+  final on = [
+    n.incoming,
+    n.finished,
+    n.failed,
+    n.untrustedNetwork,
+    n.deviceBack,
+  ].where((b) => b).length;
+  return on == 5
+      ? 'All notifications · theme'
+      : on == 0
+      ? 'No notifications · theme'
+      : '$on of 5 notifications · theme';
 }
 
 /// Phones: Settings › Networks as its own page (`networks`).
@@ -189,33 +216,47 @@ class _GeneralTab extends StatelessWidget {
         const SectionLabel('This device'),
         const ThisDeviceSection(),
       ];
+      List<Widget> pair(List<Widget> left, List<Widget> right) =>
+          box.maxWidth < 860
+          ? [...left, ...right]
+          : [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: left,
+                    ),
+                  ),
+                  const SizedBox(width: 24),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: right,
+                    ),
+                  ),
+                ],
+              ),
+            ];
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
-          ...box.maxWidth >= 860
-              ? [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: group,
-                        ),
-                      ),
-                      const SizedBox(width: 24),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: device,
-                        ),
-                      ),
-                    ],
-                  ),
-                ]
-              : [...group, ...device],
-          const SectionLabel('Receiving'),
-          const ReceiveFolderSection(),
+          ...pair(group, device),
+          ...pair(
+            [
+              const SectionLabel('Receiving'),
+              const ReceiveFolderSection(),
+              const SectionLabel('Accepting files'),
+              const AcceptDefaultCard(),
+            ],
+            [
+              const SectionLabel('Startup'),
+              const StartupSection(),
+              const SectionLabel('Notifications'),
+              const NotificationsSection(),
+            ],
+          ),
           const SectionLabel('Shared folders'),
           GroupCard(
             children: [
@@ -301,6 +342,7 @@ class _ReceiveFolderSectionState extends State<ReceiveFolderSection> {
             child: const Text('Change…'),
           ),
         ),
+        const OfflineQueueFolderTile(),
       ],
     );
   }

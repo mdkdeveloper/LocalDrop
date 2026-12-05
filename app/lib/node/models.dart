@@ -630,3 +630,85 @@ class BackupSet {
   final int files;
   final int bytes;
 }
+
+// -- app settings (M6) ---------------------------------------------------------------
+
+/// `ThemeMode` in localdrop-node's settings.
+enum ThemePref { system, light, dark }
+
+/// Which system notifications to show (`NotifyPrefs`).
+class NotifyPrefs {
+  const NotifyPrefs({
+    this.incoming = true,
+    this.finished = true,
+    this.failed = true,
+    this.untrustedNetwork = true,
+    this.deviceBack = true,
+  });
+
+  /// A device wants to send files (accept policy *Ask*).
+  final bool incoming;
+
+  /// A job finished.
+  final bool finished;
+
+  /// A job failed, was declined or expired.
+  final bool failed;
+  final bool untrustedNetwork;
+
+  /// A device with queued files is back.
+  final bool deviceBack;
+
+  NotifyPrefs copyWith({
+    bool? incoming,
+    bool? finished,
+    bool? failed,
+    bool? untrustedNetwork,
+    bool? deviceBack,
+  }) => NotifyPrefs(
+    incoming: incoming ?? this.incoming,
+    finished: finished ?? this.finished,
+    failed: failed ?? this.failed,
+    untrustedNetwork: untrustedNetwork ?? this.untrustedNetwork,
+    deviceBack: deviceBack ?? this.deviceBack,
+  );
+}
+
+/// Settings of the app kept in the node's settings file (`AppPrefs`).
+class AppPrefs {
+  const AppPrefs({
+    this.theme = ThemePref.system,
+    this.launchAtLogin = false,
+    this.runInBackground = true,
+    this.notify = const NotifyPrefs(),
+  });
+
+  final ThemePref theme;
+
+  /// Desktop: start with the system login.
+  final bool launchAtLogin;
+
+  /// Desktop: keep running in the tray when the window closes; Android: foreground
+  /// service.
+  final bool runInBackground;
+  final NotifyPrefs notify;
+
+  AppPrefs copyWith({
+    ThemePref? theme,
+    bool? launchAtLogin,
+    bool? runInBackground,
+    NotifyPrefs? notify,
+  }) => AppPrefs(
+    theme: theme ?? this.theme,
+    launchAtLogin: launchAtLogin ?? this.launchAtLogin,
+    runInBackground: runInBackground ?? this.runInBackground,
+    notify: notify ?? this.notify,
+  );
+}
+
+/// A device's own receive folders; `null` = like the app setting.
+class DeviceFolders {
+  const DeviceFolders({this.inboxDir, this.deferredInboxDir});
+  final String? inboxDir;
+  final String? deferredInboxDir;
+}

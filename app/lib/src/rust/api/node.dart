@@ -7,8 +7,8 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `changed_files`, `conflict_mode_in`, `conflict_mode`, `delete_mode_in`, `delete_mode`, `destination`, `device_id`, `event`, `job_id`, `job_state`, `kind`, `new`, `on_rt`, `parse_network_key`, `perms`, `remote_share`, `retention_in`, `set_kind`, `share_id`, `share_parts`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `accept_in`, `changed_files`, `conflict_mode_in`, `conflict_mode`, `delete_mode_in`, `delete_mode`, `destination`, `device_id`, `event`, `job_id`, `job_state`, `kind`, `new`, `on_rt`, `parse_network_key`, `path_out`, `perms`, `remote_share`, `retention_in`, `set_kind`, `share_id`, `share_parts`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`, `from`, `from`, `from`
 
 /// The per-user state folder (`$LOCALDROP_HOME` or the platform default).
 String defaultHome() => RustLib.instance.api.crateApiNodeDefaultHome();
@@ -57,6 +57,8 @@ abstract class LdNode implements RustOpaqueInterface {
     required SourceChangedChoiceDto choice,
   });
 
+  AppPrefsDto appPrefs();
+
   List<BackupFileDto> backupFiles({
     required String share,
     required bool trash,
@@ -96,6 +98,12 @@ abstract class LdNode implements RustOpaqueInterface {
   /// copying a lot.
   bool copiesToOutbox();
 
+  /// Accept policy for devices without their own.
+  AcceptPolicyDto defaultAccept();
+
+  /// Where files from senders' offline queues land; `None` = like the inbox.
+  String? deferredInboxDir();
+
   void deleteBackup({
     required String share,
     required bool trash,
@@ -107,6 +115,9 @@ abstract class LdNode implements RustOpaqueInterface {
     required String share,
     required List<String> paths,
   });
+
+  /// A device's own receive folders.
+  DeviceFoldersDto deviceFolders({required String device});
 
   String deviceId();
 
@@ -217,8 +228,19 @@ abstract class LdNode implements RustOpaqueInterface {
     required List<String> paths,
   });
 
+  void setAppPrefs({required AppPrefsDto prefs});
+
+  void setDefaultAccept({required AcceptPolicyDto policy});
+
+  void setDeferredInboxDir({String? dir});
+
   /// `None` = like the app default.
   void setDeviceAccept({required String device, AcceptPolicyDto? policy});
+
+  void setDeviceFolders({
+    required String device,
+    required DeviceFoldersDto folders,
+  });
 
   void setDeviceName({required String name});
 
@@ -266,6 +288,54 @@ abstract class LdNode implements RustOpaqueInterface {
 }
 
 enum AcceptPolicyDto { autoAccept, ask }
+
+/// Settings of the app kept in the node's settings file (theme, startup, notifications).
+class AppPrefsDto {
+  final ThemeModeDto theme;
+  final bool launchAtLogin;
+  final bool runInBackground;
+  final bool notifyIncoming;
+  final bool notifyFinished;
+  final bool notifyFailed;
+  final bool notifyUntrustedNetwork;
+  final bool notifyDeviceBack;
+
+  const AppPrefsDto({
+    required this.theme,
+    required this.launchAtLogin,
+    required this.runInBackground,
+    required this.notifyIncoming,
+    required this.notifyFinished,
+    required this.notifyFailed,
+    required this.notifyUntrustedNetwork,
+    required this.notifyDeviceBack,
+  });
+
+  @override
+  int get hashCode =>
+      theme.hashCode ^
+      launchAtLogin.hashCode ^
+      runInBackground.hashCode ^
+      notifyIncoming.hashCode ^
+      notifyFinished.hashCode ^
+      notifyFailed.hashCode ^
+      notifyUntrustedNetwork.hashCode ^
+      notifyDeviceBack.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AppPrefsDto &&
+          runtimeType == other.runtimeType &&
+          theme == other.theme &&
+          launchAtLogin == other.launchAtLogin &&
+          runInBackground == other.runInBackground &&
+          notifyIncoming == other.notifyIncoming &&
+          notifyFinished == other.notifyFinished &&
+          notifyFailed == other.notifyFailed &&
+          notifyUntrustedNetwork == other.notifyUntrustedNetwork &&
+          notifyDeviceBack == other.notifyDeviceBack;
+}
 
 class BackupFileDto {
   final String path;
@@ -432,6 +502,25 @@ class DeviceDto {
           lastSeenUnix == other.lastSeenUnix &&
           acceptOverride == other.acceptOverride &&
           queuedJobs == other.queuedJobs;
+}
+
+/// A device's own receive folders; `None` = like the app setting.
+class DeviceFoldersDto {
+  final String? inboxDir;
+  final String? deferredInboxDir;
+
+  const DeviceFoldersDto({this.inboxDir, this.deferredInboxDir});
+
+  @override
+  int get hashCode => inboxDir.hashCode ^ deferredInboxDir.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeviceFoldersDto &&
+          runtimeType == other.runtimeType &&
+          inboxDir == other.inboxDir &&
+          deferredInboxDir == other.deferredInboxDir;
 }
 
 class DirEntryDto {
@@ -1177,3 +1266,5 @@ class SourceChangesDto {
           missing == other.missing &&
           unchanged == other.unchanged;
 }
+
+enum ThemeModeDto { system, light, dark }

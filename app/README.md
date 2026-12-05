@@ -46,6 +46,7 @@ lib/
     fake_node.dart     scripted demo node (same story and ids as localdrop_node::fake)
   src/rust/            GENERATED bindings (flutter_rust_bridge_codegen)
   state/app_state.dart AppState: builds devices, jobs and pending dialogs from events
+  state/notifications.dart which events become system notifications
   theme/
     tokens.g.dart      colour tokens, GENERATED from ../design/tokens.json
     theme.dart         ThemeData from the tokens; `context.ld.accent`
@@ -80,7 +81,8 @@ tool/gen_tokens.dart   regenerates tokens.g.dart
 | Remote folder, search | `files-remote`, `d-remote-folder`, `search`, `d-search`, `delete` | browse, select, download into a folder, delete, new folder, upload here |
 | Shared folders | `folders`, `empty-folders`, `add-share`, `d-add-share`, `share`, `d-defaults` | own shares, add / edit / stop sharing, inherited permissions, defaults |
 | Backups | `backups`, `d-backups`, `restore`, `clear-backups` | sets per folder, restore set or file, delete, clear all |
-| Settings | `settings`, `d-general` | receive folder, backups, folder defaults; more in M6 |
+| Settings | `settings`, `d-general`, `d-defaults` | receive folder and the one for offline queues, accepting files, theme, notification switches, backups, folder defaults |
+| Device details | `d-device`, `device` | accept policy and receive folders per device, forget |
 
 Not yet: the Inter font (system font for now), the design's own icon set (Material
 icons for now), drag & drop (M6). File and folder pickers use `file_selector`.

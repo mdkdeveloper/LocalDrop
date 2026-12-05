@@ -97,6 +97,94 @@ pub struct PeerShares {
     pub fetched_unix: u64,
 }
 
+/// Where one device's files land, overriding the app-wide folders (`d-device`, *Where its
+/// files go*). `None` = like the app setting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceFolders {
+    /// The sending device.
+    pub device: localdrop_core::DeviceId,
+    /// Its pushed files.
+    #[serde(default)]
+    pub inbox_dir: Option<PathBuf>,
+    /// Files from its offline queue.
+    #[serde(default)]
+    pub deferred_inbox_dir: Option<PathBuf>,
+}
+
+/// Light, dark or like the system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThemeMode {
+    /// Follow the system.
+    #[default]
+    System,
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+}
+
+/// Which system notifications the app shows (`notifs`, `d-tray`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct NotifyPrefs {
+    /// A device wants to send files (accept policy *Ask*).
+    pub incoming: bool,
+    /// A job finished (sent or received).
+    pub finished: bool,
+    /// A job failed or was declined.
+    pub failed: bool,
+    /// Connected to a network that isn't trusted.
+    pub untrusted_network: bool,
+    /// A device with queued files is back.
+    pub device_back: bool,
+}
+
+impl Default for NotifyPrefs {
+    fn default() -> Self {
+        Self {
+            incoming: true,
+            finished: true,
+            failed: true,
+            untrusted_network: true,
+            device_back: true,
+        }
+    }
+}
+
+/// Settings only the app uses, kept in the same file so there is one place to back up
+/// (`docs/node-api.md#app-settings`). The node stores them and does not act on them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppPrefs {
+    /// Theme.
+    #[serde(default)]
+    pub theme: ThemeMode,
+    /// Desktop: start with the system login.
+    #[serde(default)]
+    pub launch_at_login: bool,
+    /// Desktop: closing the window keeps LocalDrop in the tray / menu bar; mobile: run
+    /// in the background (Android foreground service).
+    #[serde(default = "yes")]
+    pub run_in_background: bool,
+    /// System notifications.
+    #[serde(default)]
+    pub notify: NotifyPrefs,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for AppPrefs {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::System,
+            launch_at_login: false,
+            run_in_background: true,
+            notify: NotifyPrefs::default(),
+        }
+    }
+}
+
 /// Everything persisted besides the keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
@@ -123,6 +211,18 @@ pub struct Settings {
     /// Where pushed files land; `None` = the platform default (`Downloads/LocalDrop`).
     #[serde(default)]
     pub inbox_dir: Option<std::path::PathBuf>,
+    /// Where files from senders' offline queues land; `None` = like `inbox_dir`.
+    #[serde(default)]
+    pub deferred_inbox_dir: Option<std::path::PathBuf>,
+    /// Accept policy for devices without their own (*Accepting files*).
+    #[serde(default)]
+    pub accept_default: localdrop_core::AcceptPolicy,
+    /// Per-device receive folders.
+    #[serde(default)]
+    pub device_folders: Vec<DeviceFolders>,
+    /// Settings of the app around the node.
+    #[serde(default)]
+    pub app: AppPrefs,
     /// Shared folders and their app-wide defaults (`docs/shares.md`).
     #[serde(default)]
     pub shares: localdrop_fs::ShareConfig,
@@ -144,6 +244,10 @@ impl Settings {
             remembered_addresses: Vec::new(),
             kdf: KdfParams::V1,
             inbox_dir: None,
+            deferred_inbox_dir: None,
+            accept_default: localdrop_core::AcceptPolicy::default(),
+            device_folders: Vec::new(),
+            app: AppPrefs::default(),
             shares: localdrop_fs::ShareConfig::default(),
             peer_shares: Vec::new(),
         }

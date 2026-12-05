@@ -182,7 +182,7 @@ void main() {
       await tester.tap(find.byKey(const Key('known-${FakeIds.desktop}')));
       await tester.pumpAndSettle();
       expect(find.text('ACCEPT FILES FROM IT'), findsOneWidget);
-      expect(find.text('Like the app default'), findsOneWidget);
+      expect(find.byKey(const Key('device-accept-default')), findsOneWidget);
     });
   });
 }

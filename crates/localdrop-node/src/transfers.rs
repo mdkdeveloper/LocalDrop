@@ -78,6 +78,25 @@ pub(crate) struct ReceiveConfig {
     pub deferred_inbox_dir: Option<PathBuf>,
     pub job_subfolder: bool,
     pub accept: AcceptSettings,
+    /// Per-device folders (`Settings::device_folders`).
+    pub per_device: HashMap<DeviceId, crate::settings::DeviceFolders>,
+}
+
+impl ReceiveConfig {
+    /// The folder a job from `peer` lands in: the device's own folder for its offline
+    /// queue, else the app's, else the inbox; the device's own inbox, else the app's.
+    pub fn base_dir(&self, peer: &DeviceId, deferred: bool) -> PathBuf {
+        let dev = self.per_device.get(peer);
+        let inbox = dev
+            .and_then(|d| d.inbox_dir.clone())
+            .unwrap_or_else(|| self.inbox_dir.clone());
+        if !deferred {
+            return inbox;
+        }
+        dev.and_then(|d| d.deferred_inbox_dir.clone())
+            .or_else(|| self.deferred_inbox_dir.clone())
+            .unwrap_or(inbox)
+    }
 }
 
 fn file_entries(job: &Job) -> impl Iterator<Item = &ManifestEntry> {
@@ -2137,13 +2156,7 @@ fn prepare(
         (Some(r), _) => r.clone(),
         (None, Some(u)) => u.root.clone(),
         (None, None) => {
-            let base = if job.deferred {
-                cfg.deferred_inbox_dir
-                    .clone()
-                    .unwrap_or(cfg.inbox_dir.clone())
-            } else {
-                cfg.inbox_dir.clone()
-            };
+            let base = cfg.base_dir(&job.peer, job.deferred);
             std::fs::create_dir_all(&base)?;
             let tops: HashSet<String> = manifest
                 .iter()
