@@ -4,6 +4,9 @@ import 'package:flutter/foundation.dart';
 
 import '../node/models.dart';
 import '../node/node_client.dart';
+import 'notifications.dart';
+
+export 'notifications.dart';
 
 /// A dialog the node asked for. Shown once; closed by the answer or by [DecisionMade].
 sealed class PendingDecision {
@@ -34,11 +37,42 @@ class SourceChangedDecision extends PendingDecision {
   String get jobId => id;
 }
 
+/// What the platform integration around the app can do. The desktop (M6b), Android
+/// (M6c) and iOS (M6d) integrations turn these on as they land; settings rows for
+/// what is off are hidden.
+class PlatformCaps {
+  const PlatformCaps({
+    required this.isDesktop,
+    this.loginItem = false,
+    this.background = false,
+  });
+
+  PlatformCaps.detect()
+    : this(
+        isDesktop: switch (defaultTargetPlatform) {
+          TargetPlatform.windows ||
+          TargetPlatform.linux ||
+          TargetPlatform.macOS => true,
+          _ => false,
+        },
+      );
+
+  final bool isDesktop;
+
+  /// *Launch at login* works.
+  final bool loginItem;
+
+  /// The app keeps running without a window (tray, menu bar, foreground service).
+  final bool background;
+}
+
 /// Everything the screens show, rebuilt from [NodeEvent]s.
 class AppState extends ChangeNotifier {
-  AppState(this.node);
+  AppState(this.node, {PlatformCaps? platform})
+    : platform = platform ?? PlatformCaps.detect();
 
   final NodeClient node;
+  final PlatformCaps platform;
   StreamSubscription<NodeEvent>? _sub;
 
   GroupInfo? group;
@@ -55,6 +89,30 @@ class AppState extends ChangeNotifier {
   var networkSettings = const NetworkSettings();
   final keyMismatches = <KeyMismatch>[];
   String? lastError;
+
+  /// Theme, startup and notification settings.
+  AppPrefs get prefs => _prefs;
+  var _prefs = const AppPrefs();
+
+  /// Just the theme, so the app root rebuilds only when it changes.
+  final theme = ValueNotifier(ThemePref.system);
+
+  set prefs(AppPrefs p) {
+    _prefs = p;
+    theme.value = p.theme;
+  }
+
+  /// Accept policy for devices without their own.
+  var defaultAccept = AcceptPolicy.autoAccept;
+
+  final _notifications = StreamController<AppNotification>.broadcast();
+
+  /// System notifications to show, already filtered by [AppPrefs.notify].
+  Stream<AppNotification> get notifications => _notifications.stream;
+
+  /// A notification the user clicked (or pressed *Review* / *Open* on): the shell
+  /// shows the matching screen and calls [clearFocus].
+  AppNotification? focus;
 
   bool get joined => group != null;
 
@@ -93,6 +151,8 @@ class AppState extends ChangeNotifier {
     }
     networks = await node.networks();
     networkSettings = await node.networkSettings();
+    prefs = await node.appPrefs();
+    defaultAccept = await node.defaultAccept();
     _sub = node.events.listen(apply);
     group = info;
     await node.start();
@@ -103,6 +163,19 @@ class AppState extends ChangeNotifier {
 
   /// Applies one event. Public so tests can drive the state directly.
   void apply(NodeEvent e) {
+    final note = notificationFor(
+      e,
+      prefs: prefs.notify,
+      jobs: jobs,
+      devices: devices,
+    );
+    _applyState(e);
+    _recountQueues();
+    notifyListeners();
+    if (note != null && !_notifications.isClosed) _notifications.add(note);
+  }
+
+  void _applyState(NodeEvent e) {
     switch (e) {
       case DiscoveryChanged(:final on, :final activeNetworks):
         discoveryOn = on;
@@ -166,8 +239,6 @@ class AppState extends ChangeNotifier {
       case NodeError(:final message):
         lastError = message;
     }
-    _recountQueues();
-    notifyListeners();
   }
 
   // -- commands ----------------------------------------------------------------------
@@ -297,6 +368,42 @@ class AppState extends ChangeNotifier {
     int? port,
     required bool remember,
   }) => node.connectAddress(host, port: port, remember: remember);
+
+  // -- app settings and notifications --
+
+  /// Saves theme, startup or notification settings.
+  Future<void> setPrefs(AppPrefs p) {
+    prefs = p;
+    notifyListeners();
+    return _run(() => node.setAppPrefs(p));
+  }
+
+  Future<void> setDefaultAccept(AcceptPolicy policy) {
+    defaultAccept = policy;
+    notifyListeners();
+    return _run(() => node.setDefaultAccept(policy));
+  }
+
+  /// A presenter reports what the user did with a notification.
+  Future<void> notificationAction(AppNotification n, NotifyAction action) {
+    switch (action) {
+      case NotifyAction.decline:
+        return answerRequest(n.jobId!, accept: false);
+      case NotifyAction.trust:
+        return answerNetwork(trust: true);
+      case NotifyAction.notNow:
+        return answerNetwork(trust: false);
+      case NotifyAction.review || NotifyAction.open:
+        focus = n;
+        notifyListeners();
+        return Future.value();
+    }
+  }
+
+  void clearFocus() {
+    focus = null;
+    notifyListeners();
+  }
 
   // -- this device and the group --
 
@@ -489,6 +596,8 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _sub?.cancel();
+    _notifications.close();
+    theme.dispose();
     node.dispose();
     super.dispose();
   }

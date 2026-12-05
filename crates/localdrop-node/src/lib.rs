@@ -45,7 +45,10 @@ use localdrop_protocol::{Cursor, DirEntry, Request, Response, SearchHit};
 pub use localdrop_protocol::{DeleteMode, EntryKind, FileFailReason, ShareInfo, SkipReason};
 pub use localdrop_store::{Direction, JobState};
 use localdrop_store::{Job, SourceStorage, Store};
-pub use settings::{NetworkSelection, OnNewNetwork, PeerShares, Settings, StateDir};
+pub use settings::{
+    AppPrefs, DeviceFolders, NetworkSelection, NotifyPrefs, OnNewNetwork, PeerShares, Settings,
+    StateDir, ThemeMode,
+};
 use tokio::sync::mpsc;
 
 use crate::network::{Shared, key_matches};
@@ -147,6 +150,10 @@ impl Node {
         if let Some(inbox) = &joined.settings.inbox_dir {
             config.inbox_dir = inbox.clone();
         }
+        config
+            .deferred_inbox_dir
+            .clone_from(&joined.settings.deferred_inbox_dir);
+        config.accept.default = joined.settings.accept_default;
         Ok(Self::build(
             config,
             joined.identity,
@@ -193,11 +200,20 @@ impl Node {
     }
 
     fn shared(shared: Shared, config: &NodeConfig) -> Arc<Shared> {
+        let per_device = shared
+            .settings
+            .lock()
+            .expect("poisoned")
+            .device_folders
+            .iter()
+            .map(|f| (f.device, f.clone()))
+            .collect();
         *shared.recv_cfg.lock().expect("poisoned") = ReceiveConfig {
             inbox_dir: config.inbox_dir.clone(),
             deferred_inbox_dir: config.deferred_inbox_dir.clone(),
             job_subfolder: config.job_subfolder,
             accept: config.accept.clone(),
+            per_device,
         };
         Arc::new(shared)
     }
@@ -315,14 +331,95 @@ impl Node {
         Ok(())
     }
 
+    /// Where files from senders' offline queues land; `None` = like the inbox.
+    pub fn deferred_inbox_dir(&self) -> Option<PathBuf> {
+        self.shared
+            .recv_cfg
+            .lock()
+            .expect("poisoned")
+            .deferred_inbox_dir
+            .clone()
+    }
+
+    /// Sets where files from offline queues land (`None` = like the inbox); saved.
+    pub fn set_deferred_inbox_dir(&self, dir: Option<PathBuf>) -> Result<()> {
+        self.update_settings(|s| s.deferred_inbox_dir.clone_from(&dir))?;
+        self.shared
+            .recv_cfg
+            .lock()
+            .expect("poisoned")
+            .deferred_inbox_dir = dir;
+        Ok(())
+    }
+
     /// The incoming accept policy for devices without an override.
-    pub fn set_default_accept(&self, policy: AcceptPolicy) {
+    pub fn default_accept(&self) -> AcceptPolicy {
+        self.shared
+            .recv_cfg
+            .lock()
+            .expect("poisoned")
+            .accept
+            .default
+    }
+
+    /// Sets the incoming accept policy for devices without an override; saved.
+    pub fn set_default_accept(&self, policy: AcceptPolicy) -> Result<()> {
+        self.update_settings(|s| s.accept_default = policy)?;
         self.shared
             .recv_cfg
             .lock()
             .expect("poisoned")
             .accept
             .default = policy;
+        Ok(())
+    }
+
+    /// A device's own receive folders (both `None` = like the app settings).
+    pub fn device_folders(&self, device: DeviceId) -> settings::DeviceFolders {
+        self.shared
+            .recv_cfg
+            .lock()
+            .expect("poisoned")
+            .per_device
+            .get(&device)
+            .cloned()
+            .unwrap_or(settings::DeviceFolders {
+                device,
+                inbox_dir: None,
+                deferred_inbox_dir: None,
+            })
+    }
+
+    /// Sets a known device's own receive folders; saved. Jobs already being received
+    /// keep their folder.
+    pub fn set_device_folders(&self, folders: settings::DeviceFolders) -> Result<()> {
+        if self.store.device(&folders.device)?.is_none() {
+            return Err(Error::UnknownDevice(folders.device));
+        }
+        let clear = folders.inbox_dir.is_none() && folders.deferred_inbox_dir.is_none();
+        self.update_settings(|s| {
+            s.device_folders.retain(|f| f.device != folders.device);
+            if !clear {
+                s.device_folders.push(folders.clone());
+            }
+        })?;
+        let mut cfg = self.shared.recv_cfg.lock().expect("poisoned");
+        if clear {
+            cfg.per_device.remove(&folders.device);
+        } else {
+            cfg.per_device.insert(folders.device, folders);
+        }
+        Ok(())
+    }
+
+    /// Settings of the app around the node (theme, startup, notifications).
+    pub fn app_prefs(&self) -> settings::AppPrefs {
+        self.shared.settings.lock().expect("poisoned").app
+    }
+
+    /// Saves the app's settings.
+    pub fn set_app_prefs(&self, prefs: settings::AppPrefs) -> Result<()> {
+        self.update_settings(|s| s.app = prefs)
     }
 
     // -- Group --------------------------------------------------------------------------
@@ -475,6 +572,17 @@ impl Node {
             self.job_action(job.id, JobAction::Cancel)?;
         }
         self.shared.forget_shares(&device);
+        if self
+            .shared
+            .recv_cfg
+            .lock()
+            .expect("poisoned")
+            .per_device
+            .remove(&device)
+            .is_some()
+        {
+            self.update_settings(|s| s.device_folders.retain(|f| f.device != device))?;
+        }
         self.store.remove_device(&device)
     }
 
@@ -1215,6 +1323,71 @@ mod tests {
         assert_eq!(store.job(&job).unwrap().unwrap().state, JobState::Cancelled);
         assert!(matches!(node.start().await, Err(Error::InvalidState)));
         let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir_all(dir.path());
+    }
+
+    #[test]
+    fn receive_settings_survive_a_restart() {
+        let dir = StateDir::new(std::env::temp_dir().join(format!(
+            "localdrop-recv-{}",
+            localdrop_core::JobId::random()
+        )));
+        dir.init(
+            "home",
+            "pw",
+            |g| Settings::new("pc", g.name()),
+            KdfParams::INSECURE_TEST,
+        )
+        .unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let peer = known(&store);
+        let other = DeviceId([9; 16]);
+        {
+            let (node, _rx) = Node::open(dir.clone(), store.clone()).unwrap();
+            assert_eq!(node.default_accept(), AcceptPolicy::AutoAccept);
+            node.set_default_accept(AcceptPolicy::Ask).unwrap();
+            node.set_inbox_dir(PathBuf::from("/in")).unwrap();
+            node.set_deferred_inbox_dir(Some(PathBuf::from("/queued")))
+                .unwrap();
+            node.set_device_folders(DeviceFolders {
+                device: peer,
+                inbox_dir: Some(PathBuf::from("/phone")),
+                deferred_inbox_dir: None,
+            })
+            .unwrap();
+            assert!(
+                node.set_device_folders(DeviceFolders {
+                    device: other,
+                    inbox_dir: Some(PathBuf::from("/x")),
+                    deferred_inbox_dir: None,
+                })
+                .is_err()
+            );
+            let mut prefs = node.app_prefs();
+            assert!(prefs.run_in_background && prefs.notify.incoming);
+            prefs.theme = ThemeMode::Dark;
+            prefs.notify.finished = false;
+            node.set_app_prefs(prefs).unwrap();
+        }
+        let (node, _rx) = Node::open(dir.clone(), store.clone()).unwrap();
+        assert_eq!(node.default_accept(), AcceptPolicy::Ask);
+        assert_eq!(node.deferred_inbox_dir(), Some(PathBuf::from("/queued")));
+        assert_eq!(node.app_prefs().theme, ThemeMode::Dark);
+        assert!(!node.app_prefs().notify.finished);
+        let cfg = node.shared.recv_cfg.lock().unwrap().clone();
+        assert_eq!(cfg.base_dir(&peer, false), PathBuf::from("/phone"));
+        // The app's folder for offline queues wins over the device's own inbox.
+        assert_eq!(cfg.base_dir(&peer, true), PathBuf::from("/queued"));
+        assert_eq!(cfg.base_dir(&other, false), PathBuf::from("/in"));
+
+        node.set_deferred_inbox_dir(None).unwrap();
+        let cfg = node.shared.recv_cfg.lock().unwrap().clone();
+        assert_eq!(cfg.base_dir(&peer, true), PathBuf::from("/phone"));
+        assert_eq!(cfg.base_dir(&other, true), PathBuf::from("/in"));
+
+        node.forget_device(peer).unwrap();
+        assert!(node.settings().device_folders.is_empty());
+        assert_eq!(node.device_folders(peer).inbox_dir, None);
         let _ = std::fs::remove_dir_all(dir.path());
     }
 

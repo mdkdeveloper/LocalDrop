@@ -125,6 +125,15 @@ class _ShellState extends State<Shell> {
           ..ensureVisualUpdate();
       }
     }
+    final focus = s.focus;
+    if (focus != null) {
+      s.clearFocus();
+      WidgetsBinding.instance
+        ..addPostFrameCallback((_) {
+          if (mounted) _showFocus(focus);
+        })
+        ..ensureVisualUpdate();
+    }
     final err = s.lastError;
     if (err != null) {
       s.clearError();
@@ -138,6 +147,26 @@ class _ShellState extends State<Shell> {
   }
 
   void _go(Place p) => setState(() => _place = p);
+
+  /// Shows what a clicked notification is about.
+  void _showFocus(AppNotification n) {
+    final s = AppScope.of(context);
+    switch (n.kind) {
+      case NotifyKind.incoming:
+        final d = s.decisions.where((d) => d.jobId == n.jobId).firstOrNull;
+        if (d != null) {
+          showDecision(context, d);
+        } else {
+          _go(const SectionPlace(Section.transfers));
+        }
+      case NotifyKind.deviceBack when n.device != null:
+        _openDevice(n.device!);
+      case NotifyKind.untrustedNetwork:
+        _openNetworkSettings();
+      default:
+        _go(const SectionPlace(Section.transfers));
+    }
+  }
 
   void _openNetworkSettings() {
     if (isWide(context)) {

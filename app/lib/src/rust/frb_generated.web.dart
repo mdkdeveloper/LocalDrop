@@ -58,6 +58,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AcceptPolicyDto dco_decode_accept_policy_dto(dynamic raw);
 
   @protected
+  AppPrefsDto dco_decode_app_prefs_dto(dynamic raw);
+
+  @protected
   BackupFileDto dco_decode_backup_file_dto(dynamic raw);
 
   @protected
@@ -70,6 +73,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AcceptPolicyDto dco_decode_box_autoadd_accept_policy_dto(dynamic raw);
 
   @protected
+  AppPrefsDto dco_decode_box_autoadd_app_prefs_dto(dynamic raw);
+
+  @protected
   bool dco_decode_box_autoadd_bool(dynamic raw);
 
   @protected
@@ -80,6 +86,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DestinationDto dco_decode_box_autoadd_destination_dto(dynamic raw);
+
+  @protected
+  DeviceFoldersDto dco_decode_box_autoadd_device_folders_dto(dynamic raw);
 
   @protected
   JobDto dco_decode_box_autoadd_job_dto(dynamic raw);
@@ -116,6 +125,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DeviceDto dco_decode_device_dto(dynamic raw);
+
+  @protected
+  DeviceFoldersDto dco_decode_device_folders_dto(dynamic raw);
 
   @protected
   DirEntryDto dco_decode_dir_entry_dto(dynamic raw);
@@ -292,6 +304,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SourceChangesDto dco_decode_source_changes_dto(dynamic raw);
 
   @protected
+  ThemeModeDto dco_decode_theme_mode_dto(dynamic raw);
+
+  @protected
   int dco_decode_u_16(dynamic raw);
 
   @protected
@@ -342,6 +357,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AcceptPolicyDto sse_decode_accept_policy_dto(SseDeserializer deserializer);
 
   @protected
+  AppPrefsDto sse_decode_app_prefs_dto(SseDeserializer deserializer);
+
+  @protected
   BackupFileDto sse_decode_backup_file_dto(SseDeserializer deserializer);
 
   @protected
@@ -352,6 +370,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AcceptPolicyDto sse_decode_box_autoadd_accept_policy_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  AppPrefsDto sse_decode_box_autoadd_app_prefs_dto(
     SseDeserializer deserializer,
   );
 
@@ -370,6 +393,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DestinationDto sse_decode_box_autoadd_destination_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DeviceFoldersDto sse_decode_box_autoadd_device_folders_dto(
     SseDeserializer deserializer,
   );
 
@@ -416,6 +444,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DeviceDto sse_decode_device_dto(SseDeserializer deserializer);
+
+  @protected
+  DeviceFoldersDto sse_decode_device_folders_dto(SseDeserializer deserializer);
 
   @protected
   DirEntryDto sse_decode_dir_entry_dto(SseDeserializer deserializer);
@@ -620,6 +651,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SourceChangesDto sse_decode_source_changes_dto(SseDeserializer deserializer);
 
   @protected
+  ThemeModeDto sse_decode_theme_mode_dto(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
@@ -680,6 +714,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_app_prefs_dto(AppPrefsDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_backup_file_dto(BackupFileDto self, SseSerializer serializer);
 
   @protected
@@ -691,6 +728,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_accept_policy_dto(
     AcceptPolicyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_app_prefs_dto(
+    AppPrefsDto self,
     SseSerializer serializer,
   );
 
@@ -712,6 +755,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_destination_dto(
     DestinationDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_device_folders_dto(
+    DeviceFoldersDto self,
     SseSerializer serializer,
   );
 
@@ -771,6 +820,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_device_dto(DeviceDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_device_folders_dto(
+    DeviceFoldersDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_dir_entry_dto(DirEntryDto self, SseSerializer serializer);
@@ -1020,6 +1075,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SourceChangesDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_theme_mode_dto(ThemeModeDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_16(int self, SseSerializer serializer);

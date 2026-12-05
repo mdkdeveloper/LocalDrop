@@ -376,6 +376,40 @@ class FakeNode implements NodeClient {
   @override
   Future<void> setInboxDir(String dir) async => _inbox = dir;
 
+  String? _deferredInbox;
+  var _acceptDefault = AcceptPolicy.autoAccept;
+  var _prefs = const AppPrefs();
+  final _folders = <String, DeviceFolders>{};
+
+  @override
+  Future<String?> deferredInboxDir() async => _deferredInbox;
+
+  @override
+  Future<void> setDeferredInboxDir(String? dir) async => _deferredInbox = dir;
+
+  @override
+  Future<AcceptPolicy> defaultAccept() async => _acceptDefault;
+
+  @override
+  Future<void> setDefaultAccept(AcceptPolicy policy) async =>
+      _acceptDefault = policy;
+
+  @override
+  Future<AppPrefs> appPrefs() async => _prefs;
+
+  @override
+  Future<void> setAppPrefs(AppPrefs prefs) async => _prefs = prefs;
+
+  @override
+  Future<DeviceFolders> deviceFolders(String device) async =>
+      _folders[device] ?? const DeviceFolders();
+
+  @override
+  Future<void> setDeviceFolders(String device, DeviceFolders folders) async {
+    if (!_devices.containsKey(device)) throw StateError('Unknown device');
+    _folders[device] = folders;
+  }
+
   @override
   Future<void> jobAction(String id, JobAction action) async {
     final job = _jobs[id];

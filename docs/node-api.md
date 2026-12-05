@@ -190,8 +190,38 @@ files (`FileState::Kept`), and applies the share's conflict policy (`Auto(mode)`
 | `delete_backup(share, kind, set)`, `clear_backups(share: Option, kind) -> u32` — permanent | `clear-backups`, `d-clear-backups` |
 | `set_backup_retention(share: Option, Option<Retention{max_days, max_bytes}>)` | `d-defaults`, `share` |
 
-App settings beyond `NodeConfig` (`settings`,
-`d-general`, `notifs`) follow in M6.
+### App settings (M6a)
+
+| Command | Screens |
+|---|---|
+| `default_accept()`, `set_default_accept(AcceptPolicy)` — devices without their own policy | `d-defaults`, `settings` |
+| `deferred_inbox_dir() -> Option<path>`, `set_deferred_inbox_dir(Option<path>)` — files from offline queues; `None` = like the inbox | `d-general` |
+| `device_folders(device) -> DeviceFolders{inbox_dir, deferred_inbox_dir}`, `set_device_folders(..)` — both `None` = like the app settings; dropped with `forget_device` | `d-device`, `device` |
+| `app_prefs() -> AppPrefs`, `set_app_prefs(AppPrefs)` | `d-general`, `settings`, `notifs` |
+
+All of them are saved in `settings.json`. Where a job lands: for a job from a sender's
+offline queue, the device's own folder for that, else the app's, else the inbox; the
+inbox is the device's own, else the app's. A job that already started keeps its folder.
+
+`AppPrefs{theme: System|Light|Dark, launch_at_login, run_in_background, notify}` are the
+app's own settings, kept by the node so they live in one file; the node does not act on
+them. `notify` has one switch per notification kind: `incoming`, `finished`, `failed`
+(failed, declined, no answer, expired), `untrusted_network`, `device_back`.
+
+#### Notifications
+
+The app turns events into notifications (`app/lib/state/notifications.dart`), filtered
+by `notify`, and hands them to the platform presenter (desktop toasts in M6b, Android
+in M6c). Each has a stable id per job, network or device, so a newer one replaces the
+older; buttons and a click come back as `notificationAction`:
+
+| Event | Notification | Buttons |
+|---|---|---|
+| `IncomingRequest` | *Laptop wants to send 11 items* | Decline / Review |
+| `JobStateChanged` → `Completed` | *Holiday sent to Laptop* / *Received Holiday from Laptop* | Show in Transfers |
+| → `CompletedWithErrors`, `Failed`; outgoing `Rejected`, `NoAnswer`, `Expired` | *Couldn't send …*, *Laptop declined …*, … | Show in Transfers |
+| `UntrustedNetwork` | *Not searching on “Office-5G”* | Not now / Trust |
+| `PeerOnline` of a device that was away, with queued jobs | *iPad is back* | Open |
 
 ## Events
 

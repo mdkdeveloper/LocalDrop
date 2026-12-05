@@ -73,6 +73,81 @@ pub enum AcceptPolicyDto {
     Ask,
 }
 
+/// A device's own receive folders; `None` = like the app setting.
+pub struct DeviceFoldersDto {
+    pub inbox_dir: Option<String>,
+    pub deferred_inbox_dir: Option<String>,
+}
+
+pub enum ThemeModeDto {
+    System,
+    Light,
+    Dark,
+}
+
+/// Settings of the app kept in the node's settings file (theme, startup, notifications).
+pub struct AppPrefsDto {
+    pub theme: ThemeModeDto,
+    pub launch_at_login: bool,
+    pub run_in_background: bool,
+    pub notify_incoming: bool,
+    pub notify_finished: bool,
+    pub notify_failed: bool,
+    pub notify_untrusted_network: bool,
+    pub notify_device_back: bool,
+}
+
+impl From<ln::AppPrefs> for AppPrefsDto {
+    fn from(p: ln::AppPrefs) -> Self {
+        Self {
+            theme: match p.theme {
+                ln::ThemeMode::System => ThemeModeDto::System,
+                ln::ThemeMode::Light => ThemeModeDto::Light,
+                ln::ThemeMode::Dark => ThemeModeDto::Dark,
+            },
+            launch_at_login: p.launch_at_login,
+            run_in_background: p.run_in_background,
+            notify_incoming: p.notify.incoming,
+            notify_finished: p.notify.finished,
+            notify_failed: p.notify.failed,
+            notify_untrusted_network: p.notify.untrusted_network,
+            notify_device_back: p.notify.device_back,
+        }
+    }
+}
+
+impl From<AppPrefsDto> for ln::AppPrefs {
+    fn from(p: AppPrefsDto) -> Self {
+        Self {
+            theme: match p.theme {
+                ThemeModeDto::System => ln::ThemeMode::System,
+                ThemeModeDto::Light => ln::ThemeMode::Light,
+                ThemeModeDto::Dark => ln::ThemeMode::Dark,
+            },
+            launch_at_login: p.launch_at_login,
+            run_in_background: p.run_in_background,
+            notify: ln::NotifyPrefs {
+                incoming: p.notify_incoming,
+                finished: p.notify_finished,
+                failed: p.notify_failed,
+                untrusted_network: p.notify_untrusted_network,
+                device_back: p.notify_device_back,
+            },
+        }
+    }
+}
+
+fn accept_in(p: AcceptPolicyDto) -> localdrop_core::AcceptPolicy {
+    match p {
+        AcceptPolicyDto::AutoAccept => localdrop_core::AcceptPolicy::AutoAccept,
+        AcceptPolicyDto::Ask => localdrop_core::AcceptPolicy::Ask,
+    }
+}
+
+fn path_out(p: Option<std::path::PathBuf>) -> Option<String> {
+    p.map(|p| p.to_string_lossy().into_owned())
+}
+
 pub struct DeviceDto {
     pub id: String,
     pub name: String,
@@ -901,11 +976,28 @@ impl LdNode {
     /// `None` = like the app default.
     #[frb(sync)]
     pub fn set_device_accept(&self, device: String, policy: Option<AcceptPolicyDto>) -> Result<()> {
-        let p = policy.map(|p| match p {
-            AcceptPolicyDto::AutoAccept => localdrop_core::AcceptPolicy::AutoAccept,
-            AcceptPolicyDto::Ask => localdrop_core::AcceptPolicy::Ask,
-        });
-        Ok(self.node.set_device_accept(device_id(&device)?, p)?)
+        Ok(self
+            .node
+            .set_device_accept(device_id(&device)?, policy.map(accept_in))?)
+    }
+
+    /// A device's own receive folders.
+    #[frb(sync)]
+    pub fn device_folders(&self, device: String) -> Result<DeviceFoldersDto> {
+        let f = self.node.device_folders(device_id(&device)?);
+        Ok(DeviceFoldersDto {
+            inbox_dir: path_out(f.inbox_dir),
+            deferred_inbox_dir: path_out(f.deferred_inbox_dir),
+        })
+    }
+
+    #[frb(sync)]
+    pub fn set_device_folders(&self, device: String, folders: DeviceFoldersDto) -> Result<()> {
+        Ok(self.node.set_device_folders(ln::DeviceFolders {
+            device: device_id(&device)?,
+            inbox_dir: folders.inbox_dir.map(Into::into),
+            deferred_inbox_dir: folders.deferred_inbox_dir.map(Into::into),
+        })?)
     }
 
     /// Forgets a device and its pinned key; its queued jobs are cancelled.
@@ -1485,6 +1577,41 @@ impl LdNode {
     #[frb(sync)]
     pub fn set_inbox_dir(&self, dir: String) -> Result<()> {
         Ok(self.node.set_inbox_dir(dir.into())?)
+    }
+
+    /// Where files from senders' offline queues land; `None` = like the inbox.
+    #[frb(sync)]
+    pub fn deferred_inbox_dir(&self) -> Option<String> {
+        path_out(self.node.deferred_inbox_dir())
+    }
+
+    #[frb(sync)]
+    pub fn set_deferred_inbox_dir(&self, dir: Option<String>) -> Result<()> {
+        Ok(self.node.set_deferred_inbox_dir(dir.map(Into::into))?)
+    }
+
+    /// Accept policy for devices without their own.
+    #[frb(sync)]
+    pub fn default_accept(&self) -> AcceptPolicyDto {
+        match self.node.default_accept() {
+            localdrop_core::AcceptPolicy::AutoAccept => AcceptPolicyDto::AutoAccept,
+            localdrop_core::AcceptPolicy::Ask => AcceptPolicyDto::Ask,
+        }
+    }
+
+    #[frb(sync)]
+    pub fn set_default_accept(&self, policy: AcceptPolicyDto) -> Result<()> {
+        Ok(self.node.set_default_accept(accept_in(policy))?)
+    }
+
+    #[frb(sync)]
+    pub fn app_prefs(&self) -> AppPrefsDto {
+        self.node.app_prefs().into()
+    }
+
+    #[frb(sync)]
+    pub fn set_app_prefs(&self, prefs: AppPrefsDto) -> Result<()> {
+        Ok(self.node.set_app_prefs(prefs.into())?)
     }
 
     #[frb(sync)]
