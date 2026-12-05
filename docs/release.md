@@ -1,7 +1,7 @@
 # Releasing
 
 What a release is made of, how to build each package by hand, and how CI builds them
-from a tag. macOS, Linux and iOS packages aren't built yet: they need those systems
+from a tag. CI doesn't build macOS, Linux and iOS packages yet: they need those systems
 ([development-plan.md](development-plan.md#release--23-weeks)).
 
 ## Making a release
@@ -17,6 +17,38 @@ from a tag. macOS, Linux and iOS packages aren't built yet: they need those syst
 
 *Run workflow* on the Release workflow in the Actions tab builds everything without
 making a release.
+
+## Build scripts
+
+`scripts/` builds each package by hand and puts it into `dist/` (git ignores it), named
+as in a release (`LocalDrop-<version>-...`), and opens `dist/` in the file manager at
+the end (`LOCALDROP_NO_OPEN=1` skips that):
+
+| Script | Runs on | Makes |
+|---|---|---|
+| `scriptsuild-windows.bat [-SkipBuild]` | Windows | `-windows-x64-setup.exe` |
+| `scriptsuild-android.bat [--apk-only]` | Windows | three `-android-<abi>.apk` and `-android.aab` |
+| `scripts/build-android.sh [--apk-only]` | Linux, macOS | the same |
+| `scriptsuild-linux-wsl.bat [--setup]` | Windows with WSL2 | `-linux-x64.tar.gz` |
+| `scripts/build-linux.sh` | Linux | `-linux-x64.tar.gz` |
+| `scripts/build-macos.sh` | macOS | `-macos.dmg` (unsigned) |
+| `scripts\clean.bat [--all] [--wsl]` | Windows | clears the caches (below) |
+| `scripts/clean.sh [--all]` | Linux, macOS | the same |
+
+- **WSL2**: the first time, `scriptsuild-linux-wsl.bat --setup` installs the build
+  packages, Rust and the Windows machine's Flutter version into the WSL distribution
+  (`scripts/linux-setup.sh`; WSL's default distribution, or `LOCALDROP_WSL_DISTRO`). Each
+  build copies the working tree into `~/LocalDrop-build` inside WSL, since building on
+  `/mnt/d` is slow and would mix Linux build files into `app/build` and `.dart_tool`.
+- On Linux itself, `scripts/linux-setup.sh` installs the same (Ubuntu/Debian).
+- **macOS** isn't tested yet (no Mac). The `.app` has no Developer ID signature and isn't
+  notarized, so Gatekeeper asks on first start.
+- Don't run two builds at once: they share `app/build` and `.dart_tool`, and a broken
+  build there shows up as errors inside Flutter's own sources.
+- **Clean**: `clean` runs `flutter clean` and `flutter pub get` in `app/` (the fix for
+  the above, and after changing Flutter versions). `--all` also removes Rust's
+  `target/` (the next build compiles Rust from scratch) and `dist/`; `--wsl` removes the
+  copy in WSL, so the next WSL build starts clean.
 
 ## Windows
 

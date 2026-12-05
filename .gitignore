@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # Local tool config (machine-specific paths)
 .mcp.json
+
+# Packages from scripts/build-*
+/dist/

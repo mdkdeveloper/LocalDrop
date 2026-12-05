@@ -77,6 +77,9 @@ docs/                   design documentation
 
 Requires a stable Rust toolchain (see `rust-toolchain.toml`).
 
+App packages (Windows installer, Android APKs, Linux via WSL2, macOS) are built by
+the scripts in `scripts/` into `dist/`: see [docs/release.md](docs/release.md#build-scripts).
+
 ```bash
 cargo build --workspace
 cargo test --workspace
