@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GENERATED from design/localdrop-wireframes.figcraft, page App icon (FigCraft export). -->
+<vector
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="432"
+    android:viewportHeight="432">
+  <group>
+    <clip-path android:pathData="M0,0 L432,0 L432,432 L0,432 Z" />
+    <path
+        android:pathData="M183.74,129.98 C183.74,120.66 188.4,116 197.72,116 L262.23,116 L296.64,150.41 L296.64,254.71 C296.64,264.03 291.98,268.69 282.66,268.69 L263.31,268.69 L263.31,193.42 L219.22,149.33 L183.74,149.33 L183.74,129.98 Z"
+        android:fillColor="#80FFFFFF" />
+    <path
+        android:pathData="M135.35,171.92 C135.35,162.6 140.01,157.94 149.33,157.94 L219.22,157.94 L254.7,193.42 L254.7,302.02 C254.7,311.34 250.04,316 240.72,316 L149.33,316 C140.01,316 135.35,311.34 135.35,302.02 L135.35,171.92 Z M214.39,202.02 L214.39,215.46 L156.32,215.46 L156.32,231.59 L214.39,231.59 L214.39,245.03 L233.74,223.53 L214.39,202.02 Z M175.68,251.48 L156.32,272.99 L175.68,294.49 L175.68,281.05 L233.74,281.05 L233.74,264.92 L175.68,264.92 L175.68,251.48 Z"
+        android:fillColor="#FFFFFF" />
+    <path
+        android:pathData="M219.22,157.94 L254.7,193.42 L233.22,193.42 C223.887,193.42 219.22,188.753 219.22,179.42 L219.22,157.94 Z"
+        android:fillColor="#BFD3FB" />
+  </group>
+</vector>
