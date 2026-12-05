@@ -12,8 +12,11 @@ localdrop-core.workspace = true
 localdrop-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-trash.workspace = true
 tracing.workspace = true
+
+# No system trash on Android and iOS: shares use the app trash there.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+trash.workspace = true
 
 [lints]
 workspace = true

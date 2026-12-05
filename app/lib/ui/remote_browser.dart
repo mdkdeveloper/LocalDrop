@@ -1,8 +1,11 @@
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
 import '../node/models.dart';
+import '../platform/android.dart'
+    show androidIntegrations, importAndroidFiles, pickAndroidFiles;
 import '../theme/theme.dart';
 import 'drop.dart';
 import 'folders_screen.dart';
@@ -229,6 +232,16 @@ class _RemoteFolderScreenState extends State<RemoteFolderScreen> {
 
   Future<void> _upload() async {
     final s = AppScope.of(context);
+    if (androidIntegrations) {
+      final picked = await pickAndroidFiles();
+      if (picked.isEmpty) return;
+      try {
+        await _uploadPaths(await importAndroidFiles(picked));
+      } on PlatformException catch (e) {
+        s.reportError("Couldn't read the files: ${e.message}");
+      }
+      return;
+    }
     final List<String> paths;
     try {
       paths = [

@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:localdrop/node/fake_node.dart';
 import 'package:localdrop/node/models.dart';
 import 'package:localdrop/platform/desktop.dart';
+import 'package:localdrop/platform/notifier.dart';
 import 'package:localdrop/state/app_state.dart';
 
 import 'state_test.dart' show joined, pumpEvents;
@@ -67,12 +68,12 @@ void main() {
       jobId: '1',
     );
     final shown = {42: n};
-    expect(DesktopShell.parseResponse('42', shown), (n, NotifyAction.open));
-    expect(DesktopShell.parseResponse('42|decline', shown), (
+    expect(SystemNotifier.parseResponse('42', shown), (n, NotifyAction.open));
+    expect(SystemNotifier.parseResponse('42|decline', shown), (
       n,
       NotifyAction.decline,
     ));
-    expect(DesktopShell.parseResponse('7|trust', shown).$1, isNull);
-    expect(DesktopShell.parseResponse(null, shown).$1, isNull);
+    expect(SystemNotifier.parseResponse('7|trust', shown).$1, isNull);
+    expect(SystemNotifier.parseResponse(null, shown).$1, isNull);
   });
 }

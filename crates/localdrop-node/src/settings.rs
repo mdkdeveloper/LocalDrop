@@ -315,6 +315,7 @@ pub trait SecretStore: Send + Sync {
 pub struct StateDir {
     root: PathBuf,
     vault: Option<std::sync::Arc<dyn SecretStore>>,
+    inbox: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for StateDir {
@@ -322,6 +323,7 @@ impl std::fmt::Debug for StateDir {
         f.debug_struct("StateDir")
             .field("root", &self.root)
             .field("secret_store", &self.vault.is_some())
+            .field("default_inbox", &self.inbox)
             .finish()
     }
 }
@@ -363,7 +365,24 @@ impl StateDir {
         Self {
             root: root.into(),
             vault: None,
+            inbox: None,
         }
+    }
+
+    /// The platform's receive folder, used while the user hasn't picked one (the app
+    /// passes it on Android, where there is no usable home folder).
+    pub fn with_default_inbox(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.inbox = Some(dir.into());
+        self
+    }
+
+    /// Where pushed files land when the settings name no folder: the one given to
+    /// [`with_default_inbox`](Self::with_default_inbox), else `Downloads/LocalDrop` in
+    /// the home folder.
+    pub fn default_inbox(&self) -> PathBuf {
+        self.inbox
+            .clone()
+            .unwrap_or_else(crate::config::default_inbox)
     }
 
     /// Keeps the keys in `store` instead of files.

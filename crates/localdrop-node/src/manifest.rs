@@ -121,8 +121,12 @@ fn is_executable(_meta: &fs::Metadata) -> bool {
 }
 
 /// Copies the job's files into `dir`, keeping relative paths, and points the entries
-/// at the copies (`OutboxStorage::CopyToCache`).
-pub(crate) fn copy_to_cache(entries: &mut [JobEntry], dir: &Path) -> Result<()> {
+/// at the copies (`OutboxStorage::CopyToCache`). Files already under `base` (the outbox:
+/// the Android app streams picked files there) are moved instead of copied again.
+pub(crate) fn copy_to_cache(entries: &mut [JobEntry], dir: &Path, base: &Path) -> Result<()> {
+    // Sources are canonical (`scan`); compare like with like (Android: /data/data is
+    // a link to /data/user/0).
+    let base = fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
     for e in entries {
         let target = e
             .manifest
@@ -136,7 +140,18 @@ pub(crate) fn copy_to_cache(entries: &mut [JobEntry], dir: &Path) -> Result<()> 
                     fs::create_dir_all(parent)?;
                 }
                 let src = e.local_path.as_ref().ok_or(Error::NotFound)?;
+                if src.starts_with(&base) && fs::rename(src, &target).is_ok() {
+                    e.local_path = Some(target);
+                    continue;
+                }
                 fs::copy(src, &target)?;
+                // The sender checks size and mtime against the manifest before and
+                // while sending; `fs::copy` keeps the mtime on Windows only.
+                let modified = fs::metadata(src)?.modified()?;
+                fs::File::options()
+                    .write(true)
+                    .open(&target)?
+                    .set_modified(modified)?;
             }
             EntryKind::Symlink => continue,
         }
@@ -148,6 +163,48 @@ pub(crate) fn copy_to_cache(entries: &mut [JobEntry], dir: &Path) -> Result<()> 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn cached_copies_keep_the_mtime() {
+        let root = tempdir();
+        let src = root.join("a.bin");
+        fs::write(&src, b"abc").unwrap();
+        let old = UNIX_EPOCH + std::time::Duration::from_millis(1_600_000_000_123);
+        fs::File::options()
+            .write(true)
+            .open(&src)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let mut s = scan(std::slice::from_ref(&src)).unwrap();
+        copy_to_cache(&mut s.entries, &root.join("cache"), &root.join("outbox")).unwrap();
+        let copy = s.entries[0].local_path.clone().unwrap();
+        assert_ne!(copy, src);
+        let meta = fs::metadata(&copy).unwrap();
+        assert_eq!(mtime_ms(&meta), s.entries[0].manifest.mtime_unix_ms);
+        assert_eq!(mtime_ms(&meta), 1_600_000_000_123);
+        assert!(src.exists(), "a file outside the outbox is copied");
+    }
+
+    #[test]
+    fn files_already_in_the_outbox_are_moved() {
+        let root = tempdir();
+        let picked = root.join("outbox/picked/1");
+        fs::create_dir_all(&picked).unwrap();
+        let src = picked.join("video.mp4");
+        fs::write(&src, b"abc").unwrap();
+        let mut s = scan(std::slice::from_ref(&src)).unwrap();
+        copy_to_cache(
+            &mut s.entries,
+            &root.join("outbox/job"),
+            &root.join("outbox"),
+        )
+        .unwrap();
+        let copy = s.entries[0].local_path.clone().unwrap();
+        assert_eq!(copy, root.join("outbox/job/video.mp4"));
+        assert_eq!(fs::read(&copy).unwrap(), b"abc");
+        assert!(!src.exists());
+    }
 
     #[test]
     fn scans_files_and_folders() {
@@ -200,7 +257,7 @@ pub(crate) mod tests {
         fs::create_dir_all(root.join("src/sub")).unwrap();
         fs::write(root.join("src/sub/f.bin"), b"data").unwrap();
         let mut s = scan(&[root.join("src")]).unwrap();
-        copy_to_cache(&mut s.entries, &root.join("cache")).unwrap();
+        copy_to_cache(&mut s.entries, &root.join("cache"), &root.join("outbox")).unwrap();
         let copied = root.join("cache/src/sub/f.bin");
         assert_eq!(fs::read(&copied).unwrap(), b"data");
         assert_eq!(s.entries[2].local_path.as_deref(), Some(copied.as_path()));

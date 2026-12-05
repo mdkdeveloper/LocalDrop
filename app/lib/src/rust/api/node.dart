@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `accept_in`, `changed_files`, `conflict_mode_in`, `conflict_mode`, `delete_mode_in`, `delete_mode`, `destination`, `device_id`, `event`, `job_id`, `job_state`, `kind`, `new`, `on_rt`, `parse_network_key`, `path_out`, `perms`, `remote_share`, `retention_in`, `set_kind`, `share_id`, `share_parts`
+// These functions are ignored because they are not marked as `pub`: `accept_in`, `changed_files`, `conflict_mode_in`, `conflict_mode`, `delete_mode_in`, `delete_mode`, `destination`, `device_id`, `event`, `job_id`, `job_state`, `kind`, `new`, `on_rt`, `parse_network_key`, `path_out`, `perms`, `remote_share`, `retention_in`, `set_kind`, `share_id`, `share_parts`, `state_dir`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `from`, `from`, `from`, `from`, `from`
 
 /// The per-user state folder (`$LOCALDROP_HOME` or the platform default).
@@ -186,9 +186,14 @@ abstract class LdNode implements RustOpaqueInterface {
 
   List<NetworkDto> networks();
 
-  /// Opens the node of a joined state folder (not started yet).
-  static Future<LdNode> open({required String home}) =>
-      RustLib.instance.api.crateApiNodeLdNodeOpen(home: home);
+  /// Opens the node of a joined state folder (not started yet). `default_inbox` is the
+  /// platform's receive folder while the user hasn't picked one (Android); `None`
+  /// keeps `Downloads/LocalDrop` in the home folder.
+  static Future<LdNode> open({required String home, String? defaultInbox}) =>
+      RustLib.instance.api.crateApiNodeLdNodeOpen(
+        home: home,
+        defaultInbox: defaultInbox,
+      );
 
   /// Round trip in milliseconds.
   Future<double> ping({required String device});

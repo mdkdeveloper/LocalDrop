@@ -87,6 +87,12 @@ With `CopyToCache` the app calls `measure_sources(paths) -> (files, bytes)` firs
 (metadata only), shows the size and asks before queuing large folders;
 `copies_to_outbox()` says whether this node copies.
 
+Copies keep the source's modification time: the sender compares size and mtime with
+the manifest before and while sending, and `fs::copy` keeps the mtime only on Windows.
+Files that are already inside the outbox folder are moved into the job instead of
+copied: the Android app streams picked files to `<outbox>/picked/` (Rust's `temp_dir()`
+is the app cache there).
+
 ## State machine
 
 ```text

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../node/models.dart';
 import '../theme/theme.dart';
+import 'perms_screen.dart';
 import 'widgets.dart';
 
 /// Picks a folder; `null` if cancelled or the platform can't (reported as an error).
@@ -258,6 +259,21 @@ class StartupSection extends StatelessWidget {
             subtitle: const Text('Needed to send queued files'),
             value: p.runInBackground,
             onChanged: (v) => s.setPrefs(p.copyWith(runInBackground: v)),
+          ),
+        if (caps.permissions)
+          ListTile(
+            key: const Key('permissions'),
+            title: const Text('Permissions'),
+            subtitle: const Text('Nearby devices, notifications, background'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (ctx) => PermsScreen(
+                  fromSettings: true,
+                  onDone: () => Navigator.of(ctx).pop(),
+                ),
+              ),
+            ),
           ),
         ListTile(
           key: const Key('theme'),

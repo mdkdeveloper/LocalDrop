@@ -256,7 +256,10 @@ abstract class RustLibApi extends BaseApi {
 
   List<NetworkDto> crateApiNodeLdNodeNetworks({required LdNode that});
 
-  Future<LdNode> crateApiNodeLdNodeOpen({required String home});
+  Future<LdNode> crateApiNodeLdNodeOpen({
+    required String home,
+    String? defaultInbox,
+  });
 
   Future<double> crateApiNodeLdNodePing({
     required LdNode that,
@@ -1725,12 +1728,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "LdNode_networks", argNames: ["that"]);
 
   @override
-  Future<LdNode> crateApiNodeLdNodeOpen({required String home}) {
+  Future<LdNode> crateApiNodeLdNodeOpen({
+    required String home,
+    String? defaultInbox,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(home, serializer);
+          sse_encode_opt_String(defaultInbox, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1744,14 +1751,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiNodeLdNodeOpenConstMeta,
-        argValues: [home],
+        argValues: [home, defaultInbox],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiNodeLdNodeOpenConstMeta =>
-      const TaskConstMeta(debugName: "LdNode_open", argNames: ["home"]);
+  TaskConstMeta get kCrateApiNodeLdNodeOpenConstMeta => const TaskConstMeta(
+    debugName: "LdNode_open",
+    argNames: ["home", "defaultInbox"],
+  );
 
   @override
   Future<double> crateApiNodeLdNodePing({

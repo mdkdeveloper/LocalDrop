@@ -41,7 +41,9 @@ creating the node; screens `join` / `d-join`.
 
 `StateDir::new(dir)` keeps settings and keys in one folder; keys are `0600` files.
 `.with_system_keys()` (feature `system-keys`, desktop) keeps them in the system key store
-instead, and `.with_secret_store(store)` takes any `SecretStore` (`get` / `set` /
+instead, and `.with_default_inbox(dir)` gives the platform's receive folder for a device whose
+user hasn't picked one (Android passes `Download/LocalDrop`; the bridge's
+`LdNode::open(home, default_inbox)`), and `.with_secret_store(store)` takes any `SecretStore` (`get` / `set` /
 `delete` by name), e.g. a test double. See
 [security.md](security.md#key-storage).
 

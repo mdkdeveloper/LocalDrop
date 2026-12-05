@@ -96,13 +96,15 @@ String generatePassphrase([Random? rng]) {
 class _JoinScreenState extends State<JoinScreen> {
   final _group = TextEditingController(text: 'home');
   final _password = TextEditingController();
-  final _name = TextEditingController(text: _defaultDeviceName());
+  late final _name = TextEditingController(text: _defaultDeviceName());
   bool _trust = true;
   bool _busy = false;
   bool _showPassword = false;
   String? _passwordError;
 
-  static String _defaultDeviceName() {
+  String _defaultDeviceName() {
+    final platformName = AppScope.of(context).platform.deviceName;
+    if (platformName != null) return platformName;
     try {
       return Platform.localHostname;
     } catch (_) {

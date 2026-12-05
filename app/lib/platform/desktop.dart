@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as win;
@@ -11,6 +10,7 @@ import 'package:window_manager/window_manager.dart' as win;
 import '../node/models.dart';
 import '../state/app_state.dart';
 import '../ui/format.dart' show formatBytes;
+import 'notifier.dart';
 
 /// Started at login: the window stays hidden, LocalDrop sits in the tray.
 const hiddenArg = '--hidden';
@@ -37,10 +37,11 @@ class DesktopShell {
   tray.Menu? _menu;
   String _menuSignature = '';
   Timer? _menuTimer;
-  final _notes = FlutterLocalNotificationsPlugin();
-  bool _notesReady = false;
-  final _shown = <int, AppNotification>{};
-  StreamSubscription<AppNotification>? _noteSub;
+  late final _notes = SystemNotifier(
+    state,
+    inFront: () => _window.isVisible && _window.isFocused,
+    bringToFront: showWindow,
+  );
   bool _toldAboutTray = false;
   bool? _loginApplied;
   bool _quitting = false;
@@ -64,7 +65,7 @@ class DesktopShell {
       window.addListener(shell._onWindowEvent);
     }
     shell._setUpTray();
-    await shell._setUpNotifications();
+    await shell._notes.start();
     state.addListener(shell._onState);
     shell._onState();
     return shell;
@@ -96,7 +97,7 @@ class DesktopShell {
   void _hiddenToTray() {
     if (!_toldAboutTray) {
       _toldAboutTray = true;
-      _showRaw(
+      _notes.showPlain(
         0,
         'LocalDrop is still running',
         'Queued files keep going out. Quit from the tray icon.',
@@ -108,7 +109,7 @@ class DesktopShell {
   Future<void> quit() async {
     _quitting = true;
     _menuTimer?.cancel();
-    await _noteSub?.cancel();
+    await _notes.dispose();
     _tray?.dispose();
     try {
       await state.node.dispose().timeout(const Duration(seconds: 5));
@@ -304,98 +305,6 @@ class DesktopShell {
           );
         }
     }
-  }
-
-  // -- notifications -------------------------------------------------------------------
-
-  Future<void> _setUpNotifications() async {
-    try {
-      _notesReady =
-          await _notes.initialize(
-            settings: const InitializationSettings(
-              windows: WindowsInitializationSettings(
-                appName: 'LocalDrop',
-                appUserModelId: 'LocalDrop.LocalDrop',
-                guid: 'c49415fe-185c-4c1c-900e-0cffc6331154',
-              ),
-              linux: LinuxInitializationSettings(defaultActionName: 'Open'),
-              macOS: DarwinInitializationSettings(),
-            ),
-            onDidReceiveNotificationResponse: _onResponse,
-          ) ??
-          false;
-    } catch (e) {
-      debugPrint('notifications unavailable: $e');
-      _notesReady = false;
-    }
-    _noteSub = state.notifications.listen(_show);
-  }
-
-  bool get _windowInFront => _window.isVisible && _window.isFocused;
-
-  static int _idOf(AppNotification n) => n.id.hashCode & 0x7fffffff;
-
-  void _show(AppNotification n) {
-    // In front, the app's own dialogs and banners already show it.
-    if (!_notesReady || _windowInFront) return;
-    final id = _idOf(n);
-    _shown[id] = n;
-    if (_shown.length > 64) _shown.remove(_shown.keys.first);
-    unawaited(
-      _notes.show(
-        id: id,
-        title: n.title,
-        body: n.body,
-        payload: '$id',
-        notificationDetails: NotificationDetails(
-          windows: WindowsNotificationDetails(
-            actions: [
-              for (final (a, label) in n.actions)
-                WindowsAction(content: label, arguments: '$id|${a.name}'),
-            ],
-          ),
-          linux: LinuxNotificationDetails(
-            actions: [
-              for (final (a, label) in n.actions)
-                LinuxNotificationAction(key: '$id|${a.name}', label: label),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _showRaw(int id, String title, String body) {
-    if (!_notesReady) return;
-    unawaited(_notes.show(id: id, title: title, body: body, payload: '$id'));
-  }
-
-  void _onResponse(NotificationResponse r) {
-    final raw = (r.actionId?.isNotEmpty ?? false) ? r.actionId! : r.payload;
-    final (n, action) = parseResponse(raw, _shown);
-    if (n == null) {
-      showWindow();
-      return;
-    }
-    if (action == NotifyAction.open || action == NotifyAction.review) {
-      showWindow();
-    }
-    unawaited(state.notificationAction(n, action));
-  }
-
-  /// `"<id>"` (the notification was clicked) or `"<id>|<action>"` (a button).
-  @visibleForTesting
-  static (AppNotification?, NotifyAction) parseResponse(
-    String? raw,
-    Map<int, AppNotification> shown,
-  ) {
-    if (raw == null) return (null, NotifyAction.open);
-    final parts = raw.split('|');
-    final n = shown[int.tryParse(parts.first)];
-    final action = parts.length > 1
-        ? NotifyAction.values.asNameMap()[parts[1]] ?? NotifyAction.open
-        : NotifyAction.open;
-    return (n, action);
   }
 }
 

@@ -48,22 +48,33 @@ class DevicesScreen extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
+        LayoutBuilder(
+          builder: (context, box) {
+            final title = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Devices', style: t.headlineSmall),
+                Text(
+                  '${s.group?.name} · ${s.group?.fingerprint}',
+                  style: t.bodySmall,
+                ),
+              ],
+            );
+            final pill = DiscoveryPill(onOpen: () => openNetworksPage(context));
+            // A phone has no room for both on one line.
+            if (box.maxWidth < 520) {
+              return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Devices', style: t.headlineSmall),
-                  Text(
-                    '${s.group?.name} · ${s.group?.fingerprint}',
-                    style: t.bodySmall,
-                  ),
-                ],
-              ),
-            ),
-            DiscoveryPill(onOpen: () => openNetworksPage(context)),
-          ],
+                children: [title, const SizedBox(height: 8), pill],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: title),
+                pill,
+              ],
+            );
+          },
         ),
         const SizedBox(height: 8),
         if (!s.discoveryOn) ...[
