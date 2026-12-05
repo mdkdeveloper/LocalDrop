@@ -121,11 +121,11 @@ tool/gen_tokens.dart   regenerates tokens.g.dart
 | Settings | `settings`, `d-general`, `d-defaults` | receive folder and the one for offline queues, accepting files, theme, notification switches, backups, folder defaults |
 | Device details | `d-device`, `device` | accept policy and receive folders per device, forget |
 | Tray, notifications | `d-tray` | desktop: devices with progress, pause all, send files…, settings, quit |
-| Permissions | `perms` | Android: nearby devices, notifications, background, Wi-Fi name; after joining and in Settings |
+| Permissions | `perms` | Android: nearby devices, notifications, background, photos/videos/music, Wi-Fi name; after joining and in Settings |
 | Share | `share` | Android: *Share › LocalDrop* from another app; pick a device, *Send* or *Queue* |
 | Drop | `d-drop` | desktop: drop files on a device, its page (inbox or a folder) or a remote folder |
 
 Not yet: the Inter font (system font for now), the design's own icon set (Material
-icons for now), SAF shares and receive folders on Android (M6c3), iOS (M6d). File and
+icons for now), iOS (M6d). File and
 folder pickers use `file_selector` (Android: the system pickers through
 `AndroidBridge`); drag & drop `desktop_drop`; tray `tray_manager` / `window_manager`.

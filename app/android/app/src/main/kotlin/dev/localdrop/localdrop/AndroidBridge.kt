@@ -13,6 +13,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
 import android.provider.Settings
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -28,6 +30,9 @@ import java.util.concurrent.Executors
  * - `info`: folders, the phone's name, the SDK and the file key (`FileKey`);
  * - `multicast` (bool), `service` (map, or null to stop);
  * - `pickFiles` / `pickFolder`: the system pickers (name, size and URI; nothing copied);
+ * - `pickPath`: a folder from the folder picker as a path on the phone or SD card (for
+ *   shares and receive folders, used by path), or an error for other providers;
+ * - `volumes`: the phone's storage and SD cards (path, label, removable);
  * - `importFiles`: URIs (files or folder trees) → paths of streamed copies in the outbox;
  * - `takeShared`: what another app shared (*Share › LocalDrop*) and nobody took yet;
  * - `watchWifi`: (re)starts following the Wi-Fi network (binding and name);
@@ -83,6 +88,8 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
             }
             "pickFiles" -> pick(PICK_FILES, result)
             "pickFolder" -> pick(PICK_FOLDER, result)
+            "pickPath" -> pick(PICK_PATH, result)
+            "volumes" -> result.success(volumes())
             "importFiles" -> {
                 @Suppress("UNCHECKED_CAST")
                 val uris = (call.arguments as List<String>).map(Uri::parse)
@@ -145,9 +152,9 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
      */
     private fun pick(code: Int, result: MethodChannel.Result) {
         val a = activity ?: return result.error("no-window", "LocalDrop isn't open", null)
-        pendingPick?.second?.success(emptyList<Any>())
+        pendingPick?.let { (c, r) -> r.success(if (c == PICK_PATH) null else emptyList<Any>()) }
         pendingPick = code to result
-        val intent = if (code == PICK_FOLDER) {
+        val intent = if (code == PICK_FOLDER || code == PICK_PATH) {
             Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         } else {
             Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -161,12 +168,25 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
 
     /** From [MainActivity.onActivityResult]; `true` if it was ours. */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
-        if (requestCode != PICK_FILES && requestCode != PICK_FOLDER) return false
+        if (requestCode !in listOf(PICK_FILES, PICK_FOLDER, PICK_PATH)) return false
         val (code, result) = pendingPick ?: return true
         if (code != requestCode) return true
         pendingPick = null
         if (resultCode != Activity.RESULT_OK || data == null) {
-            result.success(emptyList<Any>())
+            result.success(if (code == PICK_PATH) null else emptyList<Any>())
+            return true
+        }
+        if (code == PICK_PATH) {
+            val path = data.data?.let(::treePath)
+            if (path == null) {
+                result.error(
+                    "not-local",
+                    "Pick a folder on this phone or its SD card, not in an app or online storage.",
+                    null,
+                )
+            } else {
+                result.success(path)
+            }
             return true
         }
         val uris = buildList {
@@ -184,6 +204,54 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
             }
         }
         return true
+    }
+
+    // -- folders used by path ---------------------------------------------------------
+
+    /**
+     * The phone's storage and SD cards that are mounted. Android lets an app create
+     * folders and files by path in `Download/` and `Documents/` of each, and read other
+     * apps' photos, videos and music with the media permission (docs/platforms.md).
+     */
+    private fun volumes(): List<Map<String, Any?>> {
+        val sm = context.getSystemService(StorageManager::class.java)
+        return sm.storageVolumes
+            .filter { it.state == Environment.MEDIA_MOUNTED }
+            .mapNotNull { v ->
+                val dir = volumeDir(v) ?: return@mapNotNull null
+                mapOf(
+                    "path" to dir.path,
+                    "label" to v.getDescription(context),
+                    "removable" to v.isRemovable,
+                )
+            }
+    }
+
+    private fun volumeDir(v: StorageVolume): File? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            v.directory
+        } else if (v.isPrimary) {
+            @Suppress("DEPRECATION")
+            Environment.getExternalStorageDirectory()
+        } else {
+            v.uuid?.let { File("/storage/$it") }
+        }
+
+    /**
+     * `content://com.android.externalstorage.documents/tree/primary:Music` →
+     * `/storage/emulated/0/Music`; `…/tree/1A2B-3C4D:DCIM` → `/storage/1A2B-3C4D/DCIM`.
+     * `null` for other providers (Drive, Photos…), which have no path.
+     */
+    private fun treePath(tree: Uri): String? {
+        if (tree.authority != "com.android.externalstorage.documents") return null
+        val id = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return null
+        val volume = id.substringBefore(':')
+        val rel = id.substringAfter(':', "")
+        val sm = context.getSystemService(StorageManager::class.java)
+        val root = sm.storageVolumes.firstOrNull { v ->
+            if (volume == "primary") v.isPrimary else v.uuid.equals(volume, ignoreCase = true)
+        }?.let(::volumeDir) ?: return null
+        return if (rel.isEmpty()) root.path else File(root, rel).path
     }
 
     /** `Share › LocalDrop` (from [MainActivity]): kept until Dart takes it. */
@@ -380,6 +448,7 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
         private const val CHANNEL = "localdrop/android"
         private const val PICK_FILES = 0x1D01
         private const val PICK_FOLDER = 0x1D02
+        private const val PICK_PATH = 0x1D03
         var instance: AndroidBridge? = null
             private set
 

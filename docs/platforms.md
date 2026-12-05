@@ -21,13 +21,23 @@ handled by the app layer (Flutter + platform channels) and passed into the node.
 
 ## File access abstraction
 
-On desktop the node uses plain paths. On mobile, shares and pickers give URIs, not
-paths, so the node accesses files through a `FileAccess` trait that the app implements:
+The node uses plain paths on every platform. Pickers on mobile give URIs; the app turns
+them into paths the node may use:
 
-- **Android:** Kotlin side resolves SAF/MediaStore URIs and hands the Rust side a raw file
-  descriptor (`ContentResolver.openFileDescriptor` → `detachFd`) for reading/writing, so
-  bulk I/O still happens in Rust without copying through Dart. Listing, creating and
-  deleting go through `DocumentsContract` calls.
+- **Android:** folders are used by path, within what Android 11+ allows an app without
+  "all files access" (checked on the emulator, phone storage and SD card alike):
+  - in `Download/` and `Documents/` of each volume, LocalDrop can create folders and files
+    and change, rename and delete its own; files other apps put there are hidden from it;
+  - with the media permission it can read other apps' photos, videos and music in
+    `DCIM/`, `Pictures/`, `Movies/`, `Music/` and the like, but not their other files,
+    and it can't create a folder at the top of a volume;
+  - a folder from the system folder picker (`ACTION_OPEN_DOCUMENT_TREE`) grants access
+    through `content://` URIs only, not through its path.
+
+  So LocalDrop offers **LocalDrop folders** (`Documents/<name>` on a volume it creates,
+  where other devices may do anything) and **read-only shares** of system folders. A
+  storage-access-framework layer for other folders would have to reach every file
+  operation of shares, uploads and backups; it isn't planned.
 - **iOS / sandboxed macOS:** security-scoped bookmarks are stored per share; the app
   starts access before an operation and passes a path to Rust.
 
@@ -152,10 +162,11 @@ General › *Permissions* opens the same list.
   as `content://` URIs: sent directly if the peer is online, copied into cache when queued
   for an offline device.
 - Folders cannot be shared via the share sheet; the app offers a folder picker
-  (`ACTION_OPEN_DOCUMENT_TREE`) and keeps persistable URI permissions for shares.
-- The inbox is `Download/LocalDrop` via MediaStore; other receive folders and shares use SAF.
+  (`ACTION_OPEN_DOCUMENT_TREE`), and shares and receive folders are used by path
+  ([File access](#file-access-abstraction)).
+- The inbox is `Download/LocalDrop`, indexed in MediaStore.
 
-### What runs today (M6c1, M6c2)
+### What runs today (M6c1–M6c3)
 
 - **The engine belongs to the application** (`LocalDropApp.kt`), not the window: the
   Dart isolate and the node keep running when the window is closed, and `MainActivity`
@@ -209,8 +220,18 @@ General › *Permissions* opens the same list.
 - **Device name** for the join form: the phone's name (`Settings.Global.DEVICE_NAME`),
   else the model.
 
-Left for M6c3: SAF `FileAccess`, so shares and receive folders can be any folder the
-user picks (persistable URI permissions), not only paths the app can write.
+- **Folders** (M6c3, `ui/android_folders.dart`): wherever the app picks a folder (shared
+  folders, receive folders, downloads) Android offers *New LocalDrop folder…* (a name and
+  a volume: phone storage or an SD card; it becomes `Documents/<name>`) or *A folder on
+  this phone…* (the system folder picker, turned into a path by `AndroidBridge.pickPath`).
+  A new LocalDrop folder shared from *Folders* starts with uploads allowed and deletes
+  going to its trash (`.localdrop/trash`, since Android has no system trash). A shared
+  folder outside `Download/` and `Documents/` is read-only: the form hides upload,
+  delete, conflicts and backups, and the media permission is asked for (*Photos,
+  videos and music* on the permissions screen; Android 14 may grant only some photos).
+  Receive folders and downloads must be in `Download/`, `Documents/` or a LocalDrop
+  folder.
+- **Logs**: the node's log goes to logcat (`adb logcat | grep localdrop_`).
 
 ## iOS
 

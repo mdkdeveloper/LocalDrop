@@ -11,6 +11,7 @@ import 'drop.dart';
 import 'folders_screen.dart';
 import 'format.dart';
 import 'widgets.dart';
+import 'android_folders.dart';
 
 /// The shares of an online device, on its page (`d-remote`, `files-root`).
 class RemoteSharesSection extends StatefulWidget {
@@ -138,11 +139,14 @@ class _RemoteFolderScreenState extends State<RemoteFolderScreen> {
     final s = AppScope.of(context);
     final inbox = await s.node.inboxDir();
     final String? to;
+    if (!mounted) return;
     try {
-      to = await getDirectoryPath(
-        initialDirectory: inbox,
-        confirmButtonText: 'Download here',
-      );
+      to = androidIntegrations
+          ? (await chooseAndroidFolder(context, use: FolderUse.write))?.path
+          : await getDirectoryPath(
+              initialDirectory: inbox,
+              confirmButtonText: 'Download here',
+            );
     } on UnimplementedError {
       return _downloadTo(inbox);
     }

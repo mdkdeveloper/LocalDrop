@@ -48,6 +48,14 @@ class _PermsScreenState extends State<PermsScreen> with WidgetsBindingObserver {
       Icons.battery_saver_outlined,
     ),
     (
+      PermKind.media,
+      'Photos, videos and music',
+      'Share your camera, pictures and music folders with your devices, '
+          'read-only.',
+      'Optional',
+      Icons.photo_library_outlined,
+    ),
+    (
       PermKind.wifiName,
       'Wi-Fi name',
       'Tells your networks apart by name. Android calls this location; '
@@ -184,7 +192,7 @@ class _PermsScreenState extends State<PermsScreen> with WidgetsBindingObserver {
               Expanded(
                 child: Text(
                   'No access to all your files: you pick each folder you share, and '
-                  'files you receive go to Download/LocalDrop.',
+                  'files you receive go to Download/LocalDrop or a LocalDrop folder.',
                   style: t.bodySmall,
                 ),
               ),

@@ -12,6 +12,8 @@ import 'group_screens.dart';
 import 'known_devices.dart';
 import 'networks.dart';
 import 'widgets.dart';
+import '../platform/android.dart' show androidIntegrations;
+import 'android_folders.dart';
 
 /// Settings tabs. *General* holds receiving, accepting, startup and notifications
 /// (`d-general`, `d-defaults`); folder defaults and backups open from there.
@@ -309,10 +311,12 @@ class _ReceiveFolderSectionState extends State<ReceiveFolderSection> {
     final s = AppScope.of(context);
     final String? dir;
     try {
-      dir = await getDirectoryPath(
-        initialDirectory: _dir,
-        confirmButtonText: 'Use this folder',
-      );
+      dir = androidIntegrations
+          ? (await chooseAndroidFolder(context, use: FolderUse.write))?.path
+          : await getDirectoryPath(
+              initialDirectory: _dir,
+              confirmButtonText: 'Use this folder',
+            );
     } on UnimplementedError {
       s.reportError("This platform can't pick folders here.");
       return;

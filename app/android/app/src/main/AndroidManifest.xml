@@ -13,6 +13,14 @@
     <!-- The Wi-Fi name: Android shows it only with the location permission. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Shares of system folders (DCIM, Pictures, Movies, Music): read-only, media only.
+         Android 13+ splits it by type; before that one permission covers all. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <!-- Nearby devices (Android 13+); LocalDrop never derives a location from it. -->
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"

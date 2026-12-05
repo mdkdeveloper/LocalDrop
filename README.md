@@ -31,7 +31,9 @@ Linux and macOS — with no cloud, no account, and no strangers.
 > The Android app sends and receives, keeps going in the background with a foreground
 > service and shows system notifications (M6c1). It takes *Share › LocalDrop* from other
 > apps, sends folders, lists received files in MediaStore, knows the Wi-Fi name and seals
-> its keys with a Keystore key (M6c2). See [docs/roadmap.md](docs/roadmap.md).
+> its keys with a Keystore key (M6c2). It shares LocalDrop folders on the phone or SD
+> card, where other devices may add and delete files, and camera, picture and music
+> folders read-only (M6c3). See [docs/roadmap.md](docs/roadmap.md).
 
 ## Documentation
 

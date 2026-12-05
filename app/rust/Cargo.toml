@@ -21,5 +21,9 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+# The node's messages to logcat (stdout goes nowhere there).
+log = "0.4"
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
