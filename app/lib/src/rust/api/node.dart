@@ -616,7 +616,7 @@ class EventDto {
   final JobStateDto? state;
 
   /// JobProgress: done/total/speed; IncomingRequest: bytes in `a`;
-  /// LowSpace: free in `a`, needed in `b`.
+  /// LowSpace: free in `a`, needed in `b`; VersionMismatch: theirs in `a`, ours in `b`.
   final BigInt a;
   final BigInt b;
   final BigInt c;
@@ -697,6 +697,7 @@ enum EventKind {
   peerOnline,
   peerOffline,
   keyMismatch,
+  versionMismatch,
   jobAdded,
   jobStateChanged,
   jobProgress,

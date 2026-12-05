@@ -6,9 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use localdrop_core::{DeviceId, Error, PublicKey, Result};
-use localdrop_protocol::{
-    Capabilities, ControlMessage, MAX_FRAME_LEN, PROTOCOL_VERSION, decode_frame, encode_frame,
-};
+use localdrop_protocol::{Capabilities, ControlMessage, MAX_FRAME_LEN, decode_frame, encode_frame};
 use quinn::{ConnectionError, RecvStream, SendStream};
 use tokio::sync::{mpsc, oneshot};
 
@@ -194,12 +192,13 @@ pub(crate) fn close_error(e: &ConnectionError) -> Error {
     match e {
         ConnectionError::ApplicationClosed(c) => match c.error_code {
             code::AUTH_FAILED => Error::AuthFailed,
-            code::INCOMPATIBLE => Error::IncompatibleVersion(
-                std::str::from_utf8(&c.reason)
+            code::INCOMPATIBLE => Error::IncompatibleVersion {
+                theirs: std::str::from_utf8(&c.reason)
                     .ok()
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(0),
-            ),
+                device: None,
+            },
             code::KEY_MISMATCH => Error::Transport("the other device refused our key".into()),
             // The reason carries the closing side's device id (see `close_duplicate`).
             code::DUPLICATE => std::str::from_utf8(&c.reason)
@@ -274,6 +273,16 @@ async fn write_frame(send: &mut SendStream, msg: &ControlMessage) -> Result<()> 
         .map_err(|e| Error::Transport(e.to_string()))
 }
 
+/// The key in the peer's device certificate.
+fn peer_key(conn: &quinn::Connection) -> Option<PublicKey> {
+    conn.peer_identity()
+        .and_then(|any| {
+            any.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+                .ok()
+        })
+        .and_then(|certs| certs.first().and_then(|c| certificate_key(c)))
+}
+
 /// Handshake, then `Hello` on the control stream.
 pub(crate) async fn establish(
     conn: quinn::Connection,
@@ -284,11 +293,24 @@ pub(crate) async fn establish(
     match establish_inner(&conn, role, local, expect).await {
         Ok(s) => Ok(s),
         Err(e) => {
-            let e = refine(&conn, e);
+            let e = match refine(&conn, e) {
+                // The other side refused our version: name it by its certificate (it
+                // passed the membership handshake before Hello).
+                Error::IncompatibleVersion {
+                    theirs,
+                    device: None,
+                } => Error::IncompatibleVersion {
+                    theirs,
+                    device: peer_key(&conn).map(|k| k.device_id()),
+                },
+                e => e,
+            };
             let (c, why) = match &e {
                 Error::AuthFailed => (code::AUTH_FAILED, "not in this group".to_owned()),
                 Error::KeyMismatch(_) => (code::KEY_MISMATCH, "key mismatch".to_owned()),
-                Error::IncompatibleVersion(_) => (code::INCOMPATIBLE, PROTOCOL_VERSION.to_string()),
+                Error::IncompatibleVersion { .. } => {
+                    (code::INCOMPATIBLE, local.version().to_string())
+                }
                 _ => (code::PROTOCOL, "setup failed".to_owned()),
             };
             conn.close(c, why.as_bytes());
@@ -303,14 +325,8 @@ async fn establish_inner(
     local: &Local,
     expect: Option<DeviceId>,
 ) -> Result<Arc<Session>> {
-    let theirs = conn
-        .peer_identity()
-        .and_then(|any| {
-            any.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
-                .ok()
-        })
-        .and_then(|certs| certs.first().and_then(|c| certificate_key(c)))
-        .ok_or_else(|| Error::Transport("peer sent no device certificate".into()))?;
+    let theirs =
+        peer_key(conn).ok_or_else(|| Error::Transport("peer sent no device certificate".into()))?;
     let mut exporter = [0u8; 32];
     conn.export_keying_material(&mut exporter, EXPORTER_LABEL, b"")
         .map_err(|_| Error::Transport("TLS exporter unavailable".into()))?;
@@ -347,7 +363,7 @@ async fn establish_inner(
     write_frame(
         &mut send,
         &ControlMessage::Hello {
-            protocol_version: PROTOCOL_VERSION,
+            protocol_version: local.version(),
             device_id: local.device_id,
             device_name: name,
             capabilities: 0,
@@ -363,10 +379,13 @@ async fn establish_inner(
     else {
         return Err(Error::Protocol("expected Hello".into()));
     };
-    if protocol_version != PROTOCOL_VERSION {
-        return Err(Error::IncompatibleVersion(protocol_version));
-    }
     let actual = theirs.device_id();
+    if protocol_version != local.version() {
+        return Err(Error::IncompatibleVersion {
+            theirs: protocol_version,
+            device: Some(actual),
+        });
+    }
     if device_id != actual {
         return Err(Error::KeyMismatch(device_id));
     }

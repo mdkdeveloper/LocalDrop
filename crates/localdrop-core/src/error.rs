@@ -43,8 +43,13 @@ pub enum Error {
     AuthFailed,
 
     /// The peer speaks another major protocol version.
-    #[error("the other device uses protocol version {0}; update LocalDrop on both")]
-    IncompatibleVersion(u16),
+    #[error("the other device uses protocol version {theirs}; update LocalDrop on both")]
+    IncompatibleVersion {
+        /// The peer's protocol version (0 if it didn't say).
+        theirs: u16,
+        /// The peer, from its certificate, when known.
+        device: Option<DeviceId>,
+    },
 
     /// Too many failed handshakes from this address; try again later.
     #[error("too many failed attempts; try again in a minute")]

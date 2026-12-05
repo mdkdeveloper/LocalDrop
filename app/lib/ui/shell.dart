@@ -126,6 +126,17 @@ class _ShellState extends State<Shell> {
           ..ensureVisualUpdate();
       }
     }
+    for (final v in s.versionMismatches) {
+      if (_shown.add('version:${v.device}:${v.theirs}')) {
+        WidgetsBinding.instance
+          ..addPostFrameCallback((_) {
+            if (mounted && s.versionMismatches.contains(v)) {
+              showVersionMismatch(context, v);
+            }
+          })
+          ..ensureVisualUpdate();
+      }
+    }
     final request = s.shellRequest;
     if (request != null) {
       s.clearShellRequest();

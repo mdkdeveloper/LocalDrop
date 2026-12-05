@@ -166,7 +166,9 @@ pub struct FailedFile {
 /// Messages on the control stream, in both directions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ControlMessage {
-    /// First message from both sides after the membership handshake.
+    /// First message from both sides after the membership handshake. Stays the first
+    /// variant with these fields in every version, so that another version is told
+    /// apart from garbage (docs/protocol.md#versioning).
     Hello {
         /// Sender's [`PROTOCOL_VERSION`].
         protocol_version: u16,

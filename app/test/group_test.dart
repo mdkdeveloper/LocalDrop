@@ -131,6 +131,27 @@ void main() {
       expect(find.byKey(const Key('known-${FakeIds.phone}')), findsNothing);
     });
 
+    testWidgets('another protocol version asks to update the older side', (
+      tester,
+    ) async {
+      final s = await pumpApp(tester, size: desktop);
+      await joinWith(tester);
+      s.apply(const VersionMismatch(FakeIds.laptop, 'Work laptop', 1, 2));
+      await tester.pumpAndSettle();
+      expect(find.text('Update LocalDrop on Work laptop'), findsOneWidget);
+      expect(find.text('Protocol 1 on Work laptop, 2 here.'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('version-ok')));
+      await tester.pumpAndSettle();
+      expect(s.versionMismatches, isEmpty);
+
+      // A newer device: update here. Coming online clears it.
+      s.apply(const VersionMismatch(FakeIds.laptop, 'Work laptop', 3, 2));
+      await tester.pumpAndSettle();
+      expect(find.text('Update LocalDrop on this device'), findsOneWidget);
+      s.apply(const PeerOnline(FakeIds.laptop, 'Work laptop'));
+      expect(s.versionMismatches, isEmpty);
+    });
+
     testWidgets('a key mismatch opens a dialog; keep blocked closes it', (
       tester,
     ) async {

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../theme/theme.dart';
 import 'dialogs.dart';
+import 'passphrase_words.dart';
 
 /// First run: join or create the group (wireframes `join` / `d-join`).
 class JoinScreen extends StatefulWidget {
@@ -27,70 +28,17 @@ String? passwordProblem(String pw) {
   return null;
 }
 
-/// Four random words, e.g. "maple-river-quiet-lantern".
+/// Number of words in a generated passphrase: 5 × 10.3 bits ≈ 52 bits, enough against
+/// offline guessing of a captured announcement (docs/security.md#threat-model).
+const passphraseLength = 5;
+
+/// Random words from EFF's short list, e.g. "jolly-ankle-sugar-plank-oasis".
 String generatePassphrase([Random? rng]) {
-  const words = [
-    'amber',
-    'anchor',
-    'apple',
-    'arrow',
-    'autumn',
-    'basil',
-    'beacon',
-    'birch',
-    'bridge',
-    'canyon',
-    'cedar',
-    'cloud',
-    'comet',
-    'copper',
-    'coral',
-    'delta',
-    'ember',
-    'falcon',
-    'fern',
-    'forest',
-    'garden',
-    'glacier',
-    'harbor',
-    'hazel',
-    'island',
-    'jasper',
-    'juniper',
-    'lantern',
-    'lemon',
-    'maple',
-    'meadow',
-    'meteor',
-    'mint',
-    'nectar',
-    'oasis',
-    'olive',
-    'orbit',
-    'pebble',
-    'pepper',
-    'pine',
-    'planet',
-    'quiet',
-    'raven',
-    'river',
-    'saffron',
-    'shadow',
-    'silver',
-    'spruce',
-    'stone',
-    'summit',
-    'thistle',
-    'thunder',
-    'tulip',
-    'velvet',
-    'willow',
-    'winter',
-    'yarrow',
-    'zephyr',
-  ];
   final r = rng ?? Random.secure();
-  return List.generate(4, (_) => words[r.nextInt(words.length)]).join('-');
+  return List.generate(
+    passphraseLength,
+    (_) => passphraseWords[r.nextInt(passphraseWords.length)],
+  ).join('-');
 }
 
 class _JoinScreenState extends State<JoinScreen> {

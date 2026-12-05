@@ -757,6 +757,12 @@ class RustNode implements NodeClient {
     rs.EventKind.peerOnline => PeerOnline(e.id, e.text),
     rs.EventKind.peerOffline => PeerOffline(e.id),
     rs.EventKind.keyMismatch => KeyMismatch(e.id, e.text),
+    rs.EventKind.versionMismatch => VersionMismatch(
+      e.id,
+      e.text,
+      e.a.toInt(),
+      e.b.toInt(),
+    ),
     rs.EventKind.jobAdded => e.job == null ? null : JobAdded(_job(e.job!)),
     rs.EventKind.jobStateChanged =>
       e.state == null ? null : JobStateChanged(e.id, _state(e.state!)),

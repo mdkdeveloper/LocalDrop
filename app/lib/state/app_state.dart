@@ -99,6 +99,9 @@ class AppState extends ChangeNotifier {
   var networks = <NetworkView>[];
   var networkSettings = const NetworkSettings();
   final keyMismatches = <KeyMismatch>[];
+
+  /// Devices that need an update before they can connect, until dismissed or online.
+  final versionMismatches = <VersionMismatch>[];
   String? lastError;
 
   /// Theme, startup and notification settings.
@@ -227,6 +230,7 @@ class AppState extends ChangeNotifier {
         // connection closed while it is still announced.
         _device(device, (d) => d.copyWith(presence: Presence.found));
       case PeerOnline(:final device, :final name):
+        versionMismatches.removeWhere((v) => v.device == device);
         devices[device] =
             (devices[device] ?? DeviceView(id: device, name: name)).copyWith(
               name: name,
@@ -242,6 +246,10 @@ class AppState extends ChangeNotifier {
         );
       case KeyMismatch(:final device):
         if (!keyMismatches.any((k) => k.device == device)) keyMismatches.add(e);
+      case VersionMismatch(:final device):
+        versionMismatches
+          ..removeWhere((v) => v.device == device)
+          ..add(e);
       case JobAdded(:final job):
         jobs[job.id] = job;
       case JobStateChanged(:final id, :final state):
@@ -516,6 +524,7 @@ class AppState extends ChangeNotifier {
     decisions.clear();
     lowSpace.clear();
     keyMismatches.clear();
+    versionMismatches.clear();
     untrustedNetwork = null;
     networks = [];
     discoveryOn = false;
@@ -551,6 +560,11 @@ class AppState extends ChangeNotifier {
 
   void dismissKeyMismatch(String device) {
     keyMismatches.removeWhere((k) => k.device == device);
+    notifyListeners();
+  }
+
+  void dismissVersionMismatch(String device) {
+    versionMismatches.removeWhere((v) => v.device == device);
     notifyListeners();
   }
 

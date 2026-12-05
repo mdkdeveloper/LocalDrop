@@ -110,4 +110,6 @@ State lives in `$LOCALDROP_HOME` or the per-user config folder (`--home` overrid
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The app's passphrase generator uses the
+[EFF short wordlist](https://www.eff.org/dice) by the Electronic Frontier Foundation
+(CC BY 3.0 US).

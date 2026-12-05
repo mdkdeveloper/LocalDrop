@@ -50,6 +50,19 @@ pub enum NodeEvent {
         /// Name we know it by.
         name: String,
     },
+    /// A group member runs a LocalDrop that speaks another protocol version; the two
+    /// can't connect until the older one is updated. Reported once per device and
+    /// version while the node runs.
+    VersionMismatch {
+        /// Device id.
+        device: DeviceId,
+        /// Name we know it by.
+        name: String,
+        /// Its protocol version (0 if it didn't say).
+        theirs: u16,
+        /// Ours.
+        ours: u16,
+    },
 
     /// A job was added to a queue (either direction).
     JobAdded {

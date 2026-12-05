@@ -96,6 +96,31 @@ async fn wrong_password_is_refused_on_both_sides() {
 }
 
 #[tokio::test]
+async fn another_protocol_version_is_refused_on_both_sides_with_who_and_which() {
+    let (server, sid) = endpoint("pw", "Desk PC");
+    let (client, cid) = endpoint("pw", "Laptop");
+    let ours = localdrop_protocol::PROTOCOL_VERSION;
+    client.set_protocol_version(ours + 1);
+    let mut accepted = serve(&server);
+
+    let err = client
+        .connect(server.local_addr().unwrap(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::IncompatibleVersion { theirs, device: Some(d) }
+            if theirs == ours && d == sid.device_id()),
+        "{err:?}"
+    );
+    let err = accepted.recv().await.unwrap().unwrap_err();
+    assert!(
+        matches!(err, Error::IncompatibleVersion { theirs, device: Some(d) }
+            if theirs == ours + 1 && d == cid.device_id()),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
 async fn unexpected_device_is_a_key_mismatch() {
     let (server, _) = endpoint("pw", "Desk PC");
     let (client, _) = endpoint("pw", "Laptop");

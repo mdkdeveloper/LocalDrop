@@ -20,8 +20,9 @@
 - **Offline password guessing from a captured announcement.** An announcement is
   encrypted under a key derived from the password, so an eavesdropper can test guesses
   offline. Argon2id makes each guess expensive, but **weak passwords can be cracked**.
-  The UI must enforce a minimum strength (planned: ≥ 10 characters or a generated
-  4-word passphrase).
+  The join form and the password change require at least 10 characters; *Generate*
+  makes 5 words from EFF's short wordlist (1,296 words, ≈ 52 bits), which no GPU farm
+  works through at Argon2id's 64 MiB per guess.
 - A compromised member device (malware with access to the app's storage).
 - Traffic analysis (who talks to whom, sizes, timing) on the LAN.
 - Denial of service on the LAN.

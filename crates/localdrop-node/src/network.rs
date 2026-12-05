@@ -192,6 +192,8 @@ pub(crate) struct Shared {
     pub recv_cfg: Mutex<ReceiveConfig>,
     /// Engine sizes (smaller in tests).
     pub limits: Limits,
+    /// Devices reported with another protocol version, and which version.
+    pub version_reported: Mutex<HashSet<(DeviceId, u16)>>,
     run: tokio::sync::Mutex<Runtime>,
     asked: Mutex<HashSet<NetworkKey>>,
 }
@@ -249,6 +251,7 @@ impl Shared {
                 per_device: HashMap::new(),
             }),
             limits: Limits::default(),
+            version_reported: Mutex::new(HashSet::new()),
             run: tokio::sync::Mutex::new(Runtime::default()),
             asked: Mutex::new(HashSet::new()),
         }

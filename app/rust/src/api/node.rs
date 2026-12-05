@@ -631,6 +631,7 @@ pub enum EventKind {
     PeerOnline,
     PeerOffline,
     KeyMismatch,
+    VersionMismatch,
     JobAdded,
     JobStateChanged,
     JobProgress,
@@ -664,7 +665,7 @@ pub struct EventDto {
     pub job: Option<JobDto>,
     pub state: Option<JobStateDto>,
     /// JobProgress: done/total/speed; IncomingRequest: bytes in `a`;
-    /// LowSpace: free in `a`, needed in `b`.
+    /// LowSpace: free in `a`, needed in `b`; VersionMismatch: theirs in `a`, ours in `b`.
     pub a: u64,
     pub b: u64,
     pub c: u64,
@@ -733,6 +734,18 @@ fn event(e: NodeEvent) -> EventDto {
             id: device.to_string(),
             text: name,
             ..EventDto::new(K::KeyMismatch)
+        },
+        NodeEvent::VersionMismatch {
+            device,
+            name,
+            theirs,
+            ours,
+        } => EventDto {
+            id: device.to_string(),
+            text: name,
+            a: theirs.into(),
+            b: ours.into(),
+            ..EventDto::new(K::VersionMismatch)
         },
         NodeEvent::JobAdded { job } => EventDto {
             id: job.id.to_string(),
