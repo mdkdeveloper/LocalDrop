@@ -312,7 +312,7 @@ class _ReceiveFolderSectionState extends State<ReceiveFolderSection> {
     final String? dir;
     try {
       dir = androidIntegrations
-          ? (await chooseAndroidFolder(context, use: FolderUse.write))?.path
+          ? await chooseAndroidFolder(context)
           : await getDirectoryPath(
               initialDirectory: _dir,
               confirmButtonText: 'Use this folder',

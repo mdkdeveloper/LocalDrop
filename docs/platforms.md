@@ -24,20 +24,22 @@ handled by the app layer (Flutter + platform channels) and passed into the node.
 The node uses plain paths on every platform. Pickers on mobile give URIs; the app turns
 them into paths the node may use:
 
-- **Android:** folders are used by path, within what Android 11+ allows an app without
-  "all files access" (checked on the emulator, phone storage and SD card alike):
-  - in `Download/` and `Documents/` of each volume, LocalDrop can create folders and files
-    and change, rename and delete its own; files other apps put there are hidden from it;
-  - with the media permission it can read other apps' photos, videos and music in
-    `DCIM/`, `Pictures/`, `Movies/`, `Music/` and the like, but not their other files,
-    and it can't create a folder at the top of a volume;
+- **Android:** folders are used by path. On Android 11+ an app without **All files
+  access** (`MANAGE_EXTERNAL_STORAGE`) gets little by path (checked on the emulator,
+  phone storage and SD card alike):
+  - in `Download/` and `Documents/` of each volume it can create folders and files and
+    change, rename and delete its own; files other apps put there are hidden from it;
+  - elsewhere it sees other apps' photos, videos and music at most (with the media
+    permissions), and it can't create a folder at the top of a volume;
   - a folder from the system folder picker (`ACTION_OPEN_DOCUMENT_TREE`) grants access
     through `content://` URIs only, not through its path.
 
-  So LocalDrop offers **LocalDrop folders** (`Documents/<name>` on a volume it creates,
-  where other devices may do anything) and **read-only shares** of system folders. A
-  storage-access-framework layer for other folders would have to reach every file
-  operation of shares, uploads and backups; it isn't planned.
+  With All files access every folder on the phone and its SD cards works by path, so
+  LocalDrop asks for it when a folder is picked (Android 10 and older: the storage
+  permission and `requestLegacyExternalStorage`). Google Play allows the permission
+  only for apps whose core purpose needs it (file managers, backup and sync); a
+  storage-access-framework layer instead would have to reach every file operation of
+  shares, uploads and backups.
 - **iOS / sandboxed macOS:** security-scoped bookmarks are stored per share; the app
   starts access before an operation and passes a path to Rust.
 
@@ -51,8 +53,9 @@ request and iOS apps have no trash API, so on mobile "Trash" means the **app tra
 
 ## Windows
 
-- First listen triggers the Windows Defender Firewall prompt; the installer should add
-  rules for the app (UDP for QUIC, mDNS 5353, broadcast 47473).
+- First listen triggers the Windows Defender Firewall prompt; the installer adds an
+  inbound rule for the program (UDP: QUIC, mDNS 5353, broadcast 47473) on private and
+  domain networks ([release.md](release.md#windows)).
 - Networks marked *Public* block inbound by default — show a hint in the UI.
 - Hyper-V / WSL / Docker create `vEthernet` adapters; they are ignored by default
   ([networks.md](networks.md#interfaces)).
@@ -221,16 +224,13 @@ General › *Permissions* opens the same list.
   else the model.
 
 - **Folders** (M6c3, `ui/android_folders.dart`): wherever the app picks a folder (shared
-  folders, receive folders, downloads) Android offers *New LocalDrop folder…* (a name and
-  a volume: phone storage or an SD card; it becomes `Documents/<name>`) or *A folder on
-  this phone…* (the system folder picker, turned into a path by `AndroidBridge.pickPath`).
-  A new LocalDrop folder shared from *Folders* starts with uploads allowed and deletes
-  going to its trash (`.localdrop/trash`, since Android has no system trash). A shared
-  folder outside `Download/` and `Documents/` is read-only: the form hides upload,
-  delete, conflicts and backups, and the media permission is asked for (*Photos,
-  videos and music* on the permissions screen; Android 14 may grant only some photos).
-  Receive folders and downloads must be in `Download/`, `Documents/` or a LocalDrop
-  folder.
+  folders, receive folders, downloads) it opens Android's folder picker, where a new
+  folder can be made too; `AndroidBridge.pickPath` turns the pick into a path (folders
+  on the phone, an SD card or under *Downloads*; online storage and other apps' folders
+  are refused). Then it asks for *All files access* (also a row on the permissions
+  screen) unless granted. Without it only folders in `Download/` or `Documents/` are
+  taken. Deleting in a share uses its trash (`.localdrop/trash`), since Android has no
+  system trash.
 - **Logs**: the node's log goes to logcat (`adb logcat | grep localdrop_`).
 
 ## iOS

@@ -1,4 +1,4 @@
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:localdrop/app.dart';
 import 'package:localdrop/node/fake_node.dart';
@@ -7,7 +7,7 @@ import 'package:localdrop/platform/android.dart';
 import 'package:localdrop/platform/permissions.dart';
 import 'package:localdrop/state/app_state.dart';
 import 'package:localdrop/theme/theme.dart';
-import 'package:localdrop/ui/folders_screen.dart';
+import 'package:localdrop/ui/android_folders.dart';
 import 'package:localdrop/ui/perms_screen.dart';
 import 'package:localdrop/ui/share_screen.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,12 +18,16 @@ class FakePermissions implements Permissions {
   final allowed = <PermKind>{PermKind.nearby};
   final asked = <PermKind>[];
 
+  /// Whether [request] grants.
+  var grant = true;
+
   @override
   Future<bool> granted(PermKind kind) async => allowed.contains(kind);
 
   @override
   Future<bool> request(PermKind kind) async {
     asked.add(kind);
+    if (!grant) return false;
     allowed.add(kind);
     return true;
   }
@@ -234,59 +238,79 @@ void main() {
     }
   });
 
-  group('share form on Android', () {
-    setUp(() => debugAndroidIntegrations = true);
-    tearDown(() => debugAndroidIntegrations = null);
+  group('choosing a folder on Android', () {
+    late FakePermissions fake;
+    String? picked;
 
-    Future<void> open(
-      WidgetTester tester,
-      String root, {
-      bool created = false,
-    }) async {
+    setUp(() {
+      fake = FakePermissions();
+      permissions = fake;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('localdrop/android'), (
+            call,
+          ) async {
+            expect(call.method, 'pickPath');
+            return picked;
+          });
+    });
+    tearDown(() {
+      permissions = SystemPermissions();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('localdrop/android'),
+            null,
+          );
+    });
+
+    Future<(AppState, String?)> choose(WidgetTester tester) async {
       final s = AppState(FakeNode(speed: 0));
+      String? got;
       await tester.pumpWidget(
         AppScope(
           state: s,
           child: MaterialApp(
-            theme: buildTheme(Brightness.light),
             home: Builder(
               builder: (context) => TextButton(
-                onPressed: () => openShareForm(
-                  context,
-                  root: root,
-                  name: 'x',
-                  openForAll: created,
-                ),
-                child: const Text('open'),
+                onPressed: () async => got = await chooseAndroidFolder(context),
+                child: const Text('pick'),
               ),
             ),
           ),
         ),
       );
-      await tester.tap(find.text('open'));
+      await tester.tap(find.text('pick'));
       await tester.pumpAndSettle();
+      return (s, got);
     }
 
-    testWidgets('a system folder is read-only', (tester) async {
-      await open(tester, '/storage/emulated/0/DCIM/Camera');
-      expect(find.byKey(const Key('share-read-only')), findsOneWidget);
-      expect(find.text('Upload'), findsNothing);
-      expect(find.text('Delete by others'), findsNothing);
-      expect(find.text('Conflicts'), findsNothing);
-    });
-
-    testWidgets('a new LocalDrop folder takes uploads and deletes', (
+    testWidgets('any folder, after asking for All files access', (
       tester,
     ) async {
-      await open(tester, '/storage/emulated/0/Documents/apk', created: true);
-      expect(find.text('Allow'), findsOneWidget);
-      expect(find.text('Move to Trash'), findsOneWidget);
+      picked = '/storage/emulated/0/apk';
+      final (_, got) = await choose(tester);
+      expect(got, '/storage/emulated/0/apk');
+      expect(fake.asked, [PermKind.files]);
     });
 
-    testWidgets('a LocalDrop folder can be written to', (tester) async {
-      await open(tester, '/storage/emulated/0/Documents/apk');
-      expect(find.byKey(const Key('share-read-only')), findsNothing);
-      expect(find.text('Upload'), findsOneWidget);
+    testWidgets('without All files access only Download and Documents', (
+      tester,
+    ) async {
+      fake.grant = false;
+      picked = '/storage/emulated/0/apk';
+      var (s, got) = await choose(tester);
+      expect(got, isNull);
+      expect(s.lastError, contains('All files access'));
+
+      picked = '/storage/1A2B-3C4D/Documents/apk';
+      (s, got) = await choose(tester);
+      expect(got, picked);
+    });
+
+    testWidgets('cancelled: nothing asked', (tester) async {
+      picked = null;
+      final (_, got) = await choose(tester);
+      expect(got, isNull);
+      expect(fake.asked, isEmpty);
     });
   });
 }

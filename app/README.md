@@ -121,7 +121,7 @@ tool/gen_tokens.dart   regenerates tokens.g.dart
 | Settings | `settings`, `d-general`, `d-defaults` | receive folder and the one for offline queues, accepting files, theme, notification switches, backups, folder defaults |
 | Device details | `d-device`, `device` | accept policy and receive folders per device, forget |
 | Tray, notifications | `d-tray` | desktop: devices with progress, pause all, send files…, settings, quit |
-| Permissions | `perms` | Android: nearby devices, notifications, background, photos/videos/music, Wi-Fi name; after joining and in Settings |
+| Permissions | `perms` | Android: nearby devices, notifications, background, all files, Wi-Fi name; after joining and in Settings |
 | Share | `share` | Android: *Share › LocalDrop* from another app; pick a device, *Send* or *Queue* |
 | Drop | `d-drop` | desktop: drop files on a device, its page (inbox or a folder) or a remote folder |
 

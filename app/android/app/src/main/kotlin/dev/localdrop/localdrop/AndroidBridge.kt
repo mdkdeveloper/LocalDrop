@@ -32,7 +32,6 @@ import java.util.concurrent.Executors
  * - `pickFiles` / `pickFolder`: the system pickers (name, size and URI; nothing copied);
  * - `pickPath`: a folder from the folder picker as a path on the phone or SD card (for
  *   shares and receive folders, used by path), or an error for other providers;
- * - `volumes`: the phone's storage and SD cards (path, label, removable);
  * - `importFiles`: URIs (files or folder trees) → paths of streamed copies in the outbox;
  * - `takeShared`: what another app shared (*Share › LocalDrop*) and nobody took yet;
  * - `watchWifi`: (re)starts following the Wi-Fi network (binding and name);
@@ -89,7 +88,6 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
             "pickFiles" -> pick(PICK_FILES, result)
             "pickFolder" -> pick(PICK_FOLDER, result)
             "pickPath" -> pick(PICK_PATH, result)
-            "volumes" -> result.success(volumes())
             "importFiles" -> {
                 @Suppress("UNCHECKED_CAST")
                 val uris = (call.arguments as List<String>).map(Uri::parse)
@@ -208,25 +206,6 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
 
     // -- folders used by path ---------------------------------------------------------
 
-    /**
-     * The phone's storage and SD cards that are mounted. Android lets an app create
-     * folders and files by path in `Download/` and `Documents/` of each, and read other
-     * apps' photos, videos and music with the media permission (docs/platforms.md).
-     */
-    private fun volumes(): List<Map<String, Any?>> {
-        val sm = context.getSystemService(StorageManager::class.java)
-        return sm.storageVolumes
-            .filter { it.state == Environment.MEDIA_MOUNTED }
-            .mapNotNull { v ->
-                val dir = volumeDir(v) ?: return@mapNotNull null
-                mapOf(
-                    "path" to dir.path,
-                    "label" to v.getDescription(context),
-                    "removable" to v.isRemovable,
-                )
-            }
-    }
-
     private fun volumeDir(v: StorageVolume): File? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             v.directory
@@ -243,8 +222,18 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
      * `null` for other providers (Drive, Photos…), which have no path.
      */
     private fun treePath(tree: Uri): String? {
-        if (tree.authority != "com.android.externalstorage.documents") return null
         val id = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return null
+        if (tree.authority == "com.android.providers.downloads.documents") {
+            // *Downloads* in the picker: its root, or a folder as `raw:<path>`.
+            @Suppress("DEPRECATION")
+            return when {
+                id == "downloads" -> Environment
+                    .getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).path
+                id.startsWith("raw:") -> id.removePrefix("raw:")
+                else -> null
+            }
+        }
+        if (tree.authority != "com.android.externalstorage.documents") return null
         val volume = id.substringBefore(':')
         val rel = id.substringAfter(':', "")
         val sm = context.getSystemService(StorageManager::class.java)
