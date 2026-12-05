@@ -1213,6 +1213,44 @@ impl Node {
         }
     }
 
+    /// Renames a file or folder in a peer's share, in the folder it is in (needs
+    /// `upload` and `delete ≠ Deny` there). Never replaces another file.
+    pub async fn rename_remote(
+        &self,
+        peer: DeviceId,
+        share: ShareId,
+        path: String,
+        new_name: String,
+    ) -> Result<()> {
+        let req = Request::Rename {
+            share_id: share,
+            path,
+            new_name,
+        };
+        match self.shared.request(&peer, req).await? {
+            Response::Ok => Ok(()),
+            other => Err(requests::unexpected(other)),
+        }
+    }
+
+    /// Metadata of some paths in a peer's share (`None` where a path doesn't exist or
+    /// may not be browsed).
+    pub async fn stat_remote(
+        &self,
+        peer: DeviceId,
+        share: ShareId,
+        paths: Vec<String>,
+    ) -> Result<Vec<(String, Option<DirEntry>)>> {
+        let req = Request::Stat {
+            share_id: share,
+            paths,
+        };
+        match self.shared.request(&peer, req).await? {
+            Response::Stats(v) => Ok(v.into_iter().map(|s| (s.path, s.entry)).collect()),
+            other => Err(requests::unexpected(other)),
+        }
+    }
+
     fn emit(&self, event: NodeEvent) {
         // A closed channel only means nobody listens (e.g. the CLI); not an error.
         let _ = self.events_tx.send(event);

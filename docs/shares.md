@@ -93,6 +93,7 @@ All requests carry `(share_id, relative_path)`. The owner:
 | Upload files/folders | `upload` | A normal job whose target is `Share{share_id, path}` instead of the inbox. |
 | Delete | `delete ≠ Deny` | Applies the share's delete mode. Returns per-path results. |
 | Create folder | `upload` | |
+| Rename | `upload` + `delete ≠ Deny` | In the folder it is in, on both names. Never replaces another file or folder; the share itself can't be renamed. |
 
 Remote operations need the owner to be **online**. Uploads into a share can also be
 queued offline (the share list is cached from the last connection; permission is

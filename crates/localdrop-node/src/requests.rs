@@ -206,6 +206,37 @@ impl Shared {
                     Err(e) => Response::Error(e.to_string()),
                 })
             }
+            Request::Rename {
+                share_id,
+                path,
+                new_name,
+            } => {
+                // Renaming removes the old name and makes a new one: both permissions,
+                // on both names (they may lie in different nested shares' reach).
+                let may = |p: &localdrop_fs::Permissions| p.upload && p.delete != DeleteMode::Deny;
+                let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+                let Some((_, parent)) = parts.split_last() else {
+                    return Err(FsError::Denied("the shared folder itself"));
+                };
+                if new_name.contains(['/', '\\']) {
+                    return Err(FsError::Denied("a name, not a path"));
+                }
+                let from = locate(&cfg, &peer, &share_id, &path, may)?;
+                let to_rel = parent
+                    .iter()
+                    .copied()
+                    .chain([new_name.as_str()])
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let to = locate(&cfg, &peer, &share_id, &to_rel, may)?;
+                Ok(match localdrop_fs::rename(&from, &to) {
+                    Ok(()) => {
+                        tracing::info!(%peer, %path, %new_name, "renamed on request");
+                        Response::Ok
+                    }
+                    Err(e) => Response::Error(e.to_string()),
+                })
+            }
         })();
         res.unwrap_or_else(fs_response)
     }
@@ -547,6 +578,46 @@ mod tests {
         assert!(!box_.join("old.txt").exists());
         assert_eq!(a.request(&b.device_id, mk).await.unwrap(), Response::Ok);
         assert!(box_.join("new/sub").is_dir());
+
+        // Rename: inside its folder, never over another name, never the share itself.
+        let rn = |path: &str, new_name: &str| Request::Rename {
+            share_id: share,
+            path: path.into(),
+            new_name: new_name.into(),
+        };
+        fs::write(box_.join("new/a.txt"), b"a").unwrap();
+        fs::write(box_.join("new/b.txt"), b"b").unwrap();
+        assert_eq!(
+            a.request(&b.device_id, rn("new/a.txt", "c.txt"))
+                .await
+                .unwrap(),
+            Response::Ok
+        );
+        assert!(box_.join("new/c.txt").exists());
+        for (path, name) in [
+            ("new/c.txt", "b.txt"),
+            ("new/c.txt", "../c.txt"),
+            ("new/c.txt", ".localdrop"),
+            ("new/c.txt", "x.ldpart"),
+            ("", "Other"),
+        ] {
+            let r = a.request(&b.device_id, rn(path, name)).await.unwrap();
+            assert_ne!(r, Response::Ok, "{path} -> {name}");
+        }
+        assert_eq!(fs::read(box_.join("new/b.txt")).unwrap(), b"b");
+        assert!(box_.join("new/c.txt").exists());
+
+        // Without delete permission there is no renaming.
+        b.settings.lock().unwrap().shares.shares[0].permissions = PermissionOverrides {
+            upload: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            a.request(&b.device_id, rn("new/c.txt", "d.txt"))
+                .await
+                .unwrap(),
+            Response::Denied
+        );
         a.stop().await;
         b.stop().await;
         fs::remove_dir_all(root).unwrap();

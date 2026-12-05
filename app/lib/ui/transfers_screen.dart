@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
 import '../node/models.dart';
+import '../state/app_state.dart' show ShellRequest;
 import '../theme/theme.dart';
 import 'dialogs.dart';
+import 'drop.dart';
 import 'format.dart';
 import 'job_details.dart';
 import 'settings_screen.dart';
@@ -26,13 +28,11 @@ class _TransfersScreenState extends State<TransfersScreen> {
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     final t = Theme.of(context).textTheme;
-    final c = context.ld;
     final wide = isWide(context);
 
     final out = s.activeJobs(Direction.outgoing);
     final inc = s.activeJobs(Direction.incoming);
-    final finished = s.finishedJobs;
-    final empty = out.isEmpty && inc.isEmpty && finished.isEmpty;
+    final empty = out.isEmpty && inc.isEmpty;
 
     final header = Padding(
       padding: EdgeInsets.fromLTRB(
@@ -46,6 +46,7 @@ class _TransfersScreenState extends State<TransfersScreen> {
         spacing: 12,
         runSpacing: 12,
         children: [
+          if (wide) const SidebarToggle(),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -69,6 +70,18 @@ class _TransfersScreenState extends State<TransfersScreen> {
             showSelectedIcon: false,
             onSelectionChanged: (v) => setState(() => _filter = v.first),
           ),
+          // Finished jobs live on their own page (`history`).
+          TextButton(
+            key: const Key('history'),
+            onPressed: () => openHistory(context),
+            child: const Text('History  ›'),
+          ),
+          if (wide && s.runningCount + s.waitingCount > 0)
+            OutlinedButton(
+              key: const Key('pause-all'),
+              onPressed: s.pauseAll,
+              child: const Text('Pause all'),
+            ),
         ],
       ),
     );
@@ -77,13 +90,23 @@ class _TransfersScreenState extends State<TransfersScreen> {
       return Column(
         children: [
           header,
-          const Expanded(
+          Expanded(
             child: EmptyState(
               icon: Icons.swap_vert,
               title: 'Nothing is being sent',
-              body:
-                  'Drag files onto a device, or use Share on your phone. Files for devices '
-                  'that are offline wait here and go out when the device is back.',
+              body: wide
+                  ? 'Drag files onto a device in the sidebar. Files for a device that is '
+                        'offline wait here until it is back.'
+                  : 'Drag files onto a device, or use Share on your phone. Files for '
+                        'devices that are offline wait here and go out when the device is '
+                        'back.',
+              action: wide
+                  ? FilledButton.icon(
+                      onPressed: () => sendFilesAnywhere(context),
+                      icon: const Icon(Icons.upload_file),
+                      label: const Text('Send files…'),
+                    )
+                  : null,
             ),
           ),
         ],
@@ -134,15 +157,6 @@ class _TransfersScreenState extends State<TransfersScreen> {
       if (inc.isEmpty) _none('Nothing coming in'),
       ...queues(Direction.incoming, inc),
     ];
-    final done = finished
-        .where(
-          (j) =>
-              _filter == _Filter.all ||
-              (j.direction == Direction.outgoing) ==
-                  (_filter == _Filter.outgoing),
-        )
-        .toList();
-
     return ListView(
       padding: EdgeInsets.only(bottom: 24),
       children: [
@@ -174,51 +188,6 @@ class _TransfersScreenState extends State<TransfersScreen> {
               else ...[
                 if (showOut) ...outCol,
                 if (showIn) ...inCol,
-              ],
-              if (done.isNotEmpty) ...[
-                SectionLabel(
-                  'Finished',
-                  trailing: TextButton(
-                    onPressed: () {
-                      for (final j in done) {
-                        s.jobAction(j.id, JobAction.clear);
-                      }
-                    },
-                    child: Text(
-                      'Clear finished',
-                      style: TextStyle(color: c.mute, fontSize: 12),
-                    ),
-                  ),
-                ),
-                GroupCard(
-                  children: [
-                    for (final j in done)
-                      ListTile(
-                        leading: Icon(
-                          Icons.check_circle_outline,
-                          color: j.state == JobState.completed
-                              ? c.success
-                              : c.faint,
-                        ),
-                        title: Text(
-                          j.name,
-                          style: t.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        subtitle: Text(
-                          '${j.direction == Direction.outgoing ? 'To' : 'From'} ${s.nameOf(j.peer)} · '
-                          '${formatBytes(j.bytesTotal)}',
-                          style: t.bodySmall,
-                        ),
-                        trailing: StateChip(
-                          shortState(j.state),
-                          tone: toneFor(j.state),
-                        ),
-                        onTap: () => openJobDetails(context, j.id),
-                      ),
-                  ],
-                ),
               ],
             ],
           ),
@@ -287,6 +256,252 @@ class _LowSpaceBanners extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: banners,
+    );
+  }
+}
+
+/// The strip under the device views (`transfer_bar` in `d-remote`, `d-split`,
+/// `d-offline`): the job in flight, what waits, decisions, and the way to Transfers.
+/// Hidden while nothing is going on.
+class TransferBar extends StatelessWidget {
+  const TransferBar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final t = Theme.of(context).textTheme;
+    final c = context.ld;
+    final j = s.runningJobs.firstOrNull;
+    final waiting = s.waitingCount;
+    final decisions = s.decisions;
+    if (j == null && waiting == 0 && decisions.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final Widget what;
+    if (j == null) {
+      what = Text(
+        waiting == 0 ? 'Nothing in progress' : '$waiting waiting',
+        style: t.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+      );
+    } else {
+      final out = j.direction == Direction.outgoing;
+      final frac = j.bytesTotal == 0 ? 0.0 : j.bytesDone / j.bytesTotal;
+      final eta = formatEta(j.bytesTotal - j.bytesDone, j.speedBps);
+      what = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${out ? 'Sending' : 'Receiving'} ${j.name} '
+                  '${out ? '→' : '←'} ${s.nameOf(j.peer)}',
+                  style: t.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                [
+                  '${(frac * 100).floor()}%',
+                  if (j.speedBps > 0) formatSpeed(j.speedBps),
+                  if (eta.isNotEmpty) eta,
+                ].join(' · '),
+                style: t.bodySmall,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          LinearProgressIndicator(value: frac),
+        ],
+      );
+    }
+    return Container(
+      key: const Key('transfer-bar'),
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(LdSize.cardRadius),
+        border: Border.all(color: c.line),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.swap_vert, color: c.accent),
+          const SizedBox(width: 14),
+          Expanded(child: what),
+          const SizedBox(width: 12),
+          if (j != null && waiting > 0) StateChip('$waiting queued'),
+          if (decisions.isNotEmpty) ...[
+            const SizedBox(width: 8),
+            ActionChip(
+              label: Text(
+                '${decisions.length} '
+                '${decisions.length == 1 ? 'needs' : 'need'} decision',
+              ),
+              onPressed: () => showDecision(context, decisions.first),
+            ),
+          ],
+          TextButton(
+            onPressed: () => s.requestShell(ShellRequest.transfers),
+            child: const Text('Transfers  ›'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _HistoryFilter { all, sent, received, problems }
+
+/// Finished transfers (`history`): what was sent and received, newest first.
+Future<void> openHistory(BuildContext context) =>
+    Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const TransferHistoryPage()));
+
+class TransferHistoryPage extends StatefulWidget {
+  const TransferHistoryPage({super.key});
+
+  @override
+  State<TransferHistoryPage> createState() => _TransferHistoryPageState();
+}
+
+class _TransferHistoryPageState extends State<TransferHistoryPage> {
+  _HistoryFilter _filter = _HistoryFilter.all;
+
+  bool _shows(JobView j) => switch (_filter) {
+    _HistoryFilter.all => true,
+    _HistoryFilter.sent => j.direction == Direction.outgoing,
+    _HistoryFilter.received => j.direction == Direction.incoming,
+    _HistoryFilter.problems => j.state != JobState.completed,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final t = Theme.of(context).textTheme;
+    final c = context.ld;
+    final all = s.finishedJobs;
+    final jobs = all.where(_shows).toList()
+      ..sort((a, b) => b.createdUnix.compareTo(a.createdUnix));
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    String day(JobView j) {
+      final d = DateTime.fromMillisecondsSinceEpoch(j.createdUnix * 1000);
+      final at = DateTime(d.year, d.month, d.day);
+      final ago = today.difference(at).inDays;
+      return ago <= 0
+          ? 'Today'
+          : ago == 1
+          ? 'Yesterday'
+          : 'Earlier';
+    }
+
+    final groups = <String, List<JobView>>{};
+    for (final j in jobs) {
+      groups.putIfAbsent(day(j), () => []).add(j);
+    }
+    Widget chip(_HistoryFilter f, String label) => ChoiceChip(
+      key: Key('history-${f.name}'),
+      label: Text(label),
+      selected: _filter == f,
+      showCheckmark: false,
+      onSelected: (_) => setState(() => _filter = f),
+    );
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('History'),
+            Text('Finished transfers on this device', style: t.bodySmall),
+          ],
+        ),
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  chip(_HistoryFilter.all, 'All'),
+                  chip(_HistoryFilter.sent, 'Sent'),
+                  chip(_HistoryFilter.received, 'Received'),
+                  chip(_HistoryFilter.problems, 'Problems'),
+                ],
+              ),
+              if (jobs.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 32),
+                  child: Text(
+                    all.isEmpty
+                        ? 'No finished transfers yet.'
+                        : 'Nothing here.',
+                    style: t.bodySmall,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              for (final MapEntry(key: label, value: list)
+                  in groups.entries) ...[
+                SectionLabel(label),
+                GroupCard(
+                  children: [
+                    for (final j in list)
+                      ListTile(
+                        key: Key('hist-${j.id}'),
+                        leading: Icon(
+                          j.direction == Direction.outgoing
+                              ? Icons.north_east
+                              : Icons.south_west,
+                          color: c.mute,
+                        ),
+                        title: Text(
+                          j.name,
+                          style: t.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${j.direction == Direction.outgoing ? 'To' : 'From'} ${s.nameOf(j.peer)} · '
+                          '${j.filesTotal == 1 ? '' : '${j.filesTotal} files · '}'
+                          '${formatBytes(j.bytesTotal)}',
+                          style: t.bodySmall,
+                        ),
+                        trailing: StateChip(
+                          shortState(j.state),
+                          tone: toneFor(j.state),
+                        ),
+                        onTap: () => openJobDetails(context, j.id),
+                      ),
+                  ],
+                ),
+              ],
+              if (all.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Only the list is removed when you clear it; received files stay.',
+                  style: t.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  key: const Key('clear-history'),
+                  onPressed: () {
+                    for (final j in all) {
+                      s.jobAction(j.id, JobAction.clear);
+                    }
+                  },
+                  child: const Text('Clear history'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

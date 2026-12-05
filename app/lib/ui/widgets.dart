@@ -526,3 +526,25 @@ class _AskTextDialogState extends State<_AskTextDialog> {
     ],
   );
 }
+
+/// Desktop: whether the device sidebar is shown (`d-split` hides it, `d-split-side`
+/// shows it). Kept while the app runs.
+final sidebarShown = ValueNotifier(true);
+
+/// The button that shows or hides the sidebar (`side_toggle` in the wireframes).
+class SidebarToggle extends StatelessWidget {
+  const SidebarToggle({super.key});
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: sidebarShown,
+    builder: (context, on, _) => IconButton(
+      key: const Key('sidebar-toggle'),
+      tooltip: on ? 'Hide sidebar' : 'Show sidebar',
+      isSelected: on,
+      icon: const Icon(Icons.view_sidebar_outlined),
+      selectedIcon: const Icon(Icons.view_sidebar),
+      onPressed: () => sidebarShown.value = !on,
+    ),
+  );
+}

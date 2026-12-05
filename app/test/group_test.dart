@@ -198,6 +198,12 @@ void main() {
       await pumpApp(tester, size: phone);
       await joinWith(tester);
       await openSettings(tester);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('settings-devices')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('settings-devices')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('known-${FakeIds.desktop}')));

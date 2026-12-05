@@ -18,7 +18,7 @@ pub mod path;
 pub mod share;
 
 pub use backups::{BackupSet, Restored, Retention, SetKind, SetMeta, delete_in_share};
-pub use ops::{delete, list_dir, make_dir, search, stat};
+pub use ops::{delete, list_dir, make_dir, rename, search, stat};
 pub use path::{FsError, resolve};
 pub use share::{Audience, ConflictPolicy, PermissionOverrides, Permissions, Share, ShareConfig};
 

@@ -447,6 +447,12 @@ pub struct DirEntryDto {
     pub mtime_unix_ms: i64,
 }
 
+/// One answer of [`LdNode::stat_remote`].
+pub struct StatDto {
+    pub path: String,
+    pub entry: Option<DirEntryDto>,
+}
+
 pub struct DirPageDto {
     pub entries: Vec<DirEntryDto>,
     /// Pass back for the next page; `None` on the last.
@@ -852,6 +858,15 @@ fn job_id(s: &str) -> Result<JobId> {
 #[frb(sync)]
 pub fn default_home() -> String {
     StateDir::default_location().to_string_lossy().into_owned()
+}
+
+/// Free and total bytes of the volume `path` is on, for the drive rows of the desktop
+/// split view (`d-split`); `None` if they can't be read.
+#[frb(sync)]
+pub fn disk_space(path: String) -> Option<Vec<u64>> {
+    let free = fs4::available_space(&path).ok()?;
+    let total = fs4::total_space(&path).ok()?;
+    Some(vec![free, total])
 }
 
 /// Android: the key that seals the device and group keys, unwrapped by the Android
@@ -1493,6 +1508,47 @@ impl LdNode {
         let node = Arc::clone(&self.node);
         let (peer, share) = (device_id(&device)?, share_id(&share)?);
         on_rt(async move { Ok(node.make_dir(peer, share, path).await?) }).await
+    }
+
+    /// Renames a file or folder in a device's share (`d-remote-folder` › Rename).
+    pub async fn rename_remote(
+        &self,
+        device: String,
+        share: String,
+        path: String,
+        new_name: String,
+    ) -> Result<()> {
+        let node = Arc::clone(&self.node);
+        let (peer, share) = (device_id(&device)?, share_id(&share)?);
+        on_rt(async move { Ok(node.rename_remote(peer, share, path, new_name).await?) }).await
+    }
+
+    /// Metadata of some paths in a device's share; `None` where there is none.
+    pub async fn stat_remote(
+        &self,
+        device: String,
+        share: String,
+        paths: Vec<String>,
+    ) -> Result<Vec<StatDto>> {
+        let node = Arc::clone(&self.node);
+        let (peer, share) = (device_id(&device)?, share_id(&share)?);
+        on_rt(async move {
+            Ok(node
+                .stat_remote(peer, share, paths)
+                .await?
+                .into_iter()
+                .map(|(path, e)| StatDto {
+                    path,
+                    entry: e.map(|e| DirEntryDto {
+                        name: e.name,
+                        kind: kind(e.kind),
+                        size: e.size,
+                        mtime_unix_ms: e.mtime_unix_ms,
+                    }),
+                })
+                .collect())
+        })
+        .await
     }
 
     /// Uploads files and folders into a device's share (`path` inside it).

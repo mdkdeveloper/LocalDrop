@@ -13,6 +13,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 /// The per-user state folder (`$LOCALDROP_HOME` or the platform default).
 String defaultHome() => RustLib.instance.api.crateApiNodeDefaultHome();
 
+/// Free and total bytes of the volume `path` is on, for the drive rows of the desktop
+/// split view (`d-split`); `None` if they can't be read.
+Uint64List? diskSpace({required String path}) =>
+    RustLib.instance.api.crateApiNodeDiskSpace(path: path);
+
 /// Gives the node the key for sealed key files (Android). Call once, before
 /// [`is_joined`], [`join_group`] or [`LdNode::open`]; later calls are ignored.
 void setFileKey({required List<int> key}) =>
@@ -218,6 +223,14 @@ abstract class LdNode implements RustOpaqueInterface {
 
   void renameNetwork({required String key, required String label});
 
+  /// Renames a file or folder in a device's share (`d-remote-folder` › Rename).
+  Future<void> renameRemote({
+    required String device,
+    required String share,
+    required String path,
+    required String newName,
+  });
+
   /// Restores a set (or `only` these paths; empty = all); the current versions go to
   /// the trash.
   Future<RestoredDto> restoreBackup({
@@ -291,6 +304,13 @@ abstract class LdNode implements RustOpaqueInterface {
   SourceChangesDto sourceChanges({required String id});
 
   Future<void> start();
+
+  /// Metadata of some paths in a device's share; `None` where there is none.
+  Future<List<StatDto>> statRemote({
+    required String device,
+    required String share,
+    required List<String> paths,
+  });
 
   Future<void> stop();
 
@@ -1285,6 +1305,25 @@ class SourceChangesDto {
           changed == other.changed &&
           missing == other.missing &&
           unchanged == other.unchanged;
+}
+
+/// One answer of [`LdNode::stat_remote`].
+class StatDto {
+  final String path;
+  final DirEntryDto? entry;
+
+  const StatDto({required this.path, this.entry});
+
+  @override
+  int get hashCode => path.hashCode ^ entry.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StatDto &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          entry == other.entry;
 }
 
 enum ThemeModeDto { system, light, dark }

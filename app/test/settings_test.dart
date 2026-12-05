@@ -193,12 +193,6 @@ void main() {
     expect(find.text('Files from offline queues'), findsOneWidget);
     expect(find.text('Launch at login'), findsNothing, reason: 'no hook yet');
 
-    await tester.ensureVisible(find.byKey(const Key('accept-ask')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('accept-ask')));
-    await tester.pumpAndSettle();
-    expect(state.defaultAccept, AcceptPolicy.ask);
-
     await tester.ensureVisible(find.byKey(const Key('notify-finished')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('notify-finished')));
@@ -213,6 +207,14 @@ void main() {
     await tester.tap(find.text('Dark').last);
     await tester.pumpAndSettle();
     expect(state.prefs.theme, ThemePref.dark);
+
+    // Accepting files sits with the other defaults (`d-defaults`).
+    await tester.tap(find.byKey(const Key('tab-defaults')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('accept-ask')));
+    await tester.pumpAndSettle();
+    expect(state.defaultAccept, AcceptPolicy.ask);
+    expect(find.text('Delete by others'), findsOneWidget);
   });
 
   testWidgets('device details: where its files go', (tester) async {
@@ -225,6 +227,12 @@ void main() {
       const DeviceFolders(inboxDir: 'D:/From laptop'),
     );
     await tester.tap(find.text('Settings').last);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('settings-devices')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('settings-devices')));
     await tester.pumpAndSettle();

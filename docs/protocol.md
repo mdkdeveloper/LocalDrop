@@ -11,7 +11,7 @@ network since M2 (`localdrop-transport`). Since M3a jobs run over it too: `JobOf
 M3b), `JobReject`, `SegmentFailed`, `FileSkipped`, `UnitDone`, `JobDone`, `JobPause` /
 `JobResume` / `JobCancel`, `Progress` and unit data streams. Since M4a request streams
 carry all requests (`ListShares`, `ListDir`, `Stat`, `Search`, `Download`, `Delete`,
-`MakeDir`); since M4b jobs with `Destination::Share` (uploads), `ConflictReport` and
+`MakeDir`, and `Rename` since the desktop browser); since M4b jobs with `Destination::Share` (uploads), `ConflictReport` and
 `ConflictDecision`.
 
 ## Streams
@@ -159,6 +159,7 @@ browsing stays responsive during a large transfer.
 | `Download{share_id, paths[], job_id}` | `DownloadStarted{job_id}` — the owner creates a job with that id to the requester in its outgoing queue. The requester picks the id and records where the files go (accepted, no dialog) before asking, so the offer can't overtake the answer. Parts of the paths the requester may not download (nested shares), the internal folder and temp files are left out. | `browse` + `download` on every path |
 | `Delete{share_id, paths[]}` | `DeleteResult[{path, ok \| error}]` | `delete ≠ Deny`; the owner applies `Trash`/`Permanent` |
 | `MakeDir{share_id, path}` | `Ok \| Error` | `upload` |
+| `Rename{share_id, path, new_name}` | `Ok \| Error` — never replaces an existing name; the share root can't be renamed | `upload` + `delete ≠ Deny` on the old and the new name |
 
 `Search` matches **file and folder names only** (case-insensitive substring), runs on
 the owner, and only inside shares the requester may browse; an empty `share_ids` means

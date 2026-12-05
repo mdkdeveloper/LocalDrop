@@ -379,6 +379,11 @@ class FakeNode implements NodeClient {
   @override
   Future<String> inboxDir() async => _inbox;
 
+  /// The same made-up drive everywhere: 212 GB free of 512 GB.
+  @override
+  Future<(int, int)?> diskSpace(String path) async =>
+      (212 * 1000 * 1000 * 1000, 512 * 1000 * 1000 * 1000);
+
   @override
   Future<void> setInboxDir(String dir) async => _inbox = dir;
 
@@ -542,6 +547,10 @@ class FakeNode implements NodeClient {
   var _defaults = const ShareDefaults();
   var _nextShare = 0;
 
+  /// A fixed "now" for the made-up modification times (2026-03-12 09:12 UTC).
+  static const _fakeTime = 1773306720000;
+  static const _day = 86400000;
+
   /// The laptop's shares: id → (name, permissions).
   static const _remoteShares = {
     'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1': (
@@ -554,34 +563,60 @@ class FakeNode implements NodeClient {
   /// `share/path` → entries of that folder.
   final _remoteTree = <String, List<RemoteEntry>>{
     'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1/': [
-      const RemoteEntry(name: '2023', kind: EntryKind.dir),
-      const RemoteEntry(name: '2024', kind: EntryKind.dir),
-      const RemoteEntry(name: 'cover.jpg', kind: EntryKind.file, size: 412000),
+      const RemoteEntry(
+        name: '2023',
+        kind: EntryKind.dir,
+        mtimeMs: _fakeTime - 3 * _day,
+      ),
+      const RemoteEntry(name: '2024', kind: EntryKind.dir, mtimeMs: _fakeTime),
+      const RemoteEntry(
+        name: 'cover.jpg',
+        kind: EntryKind.file,
+        size: 412000,
+        mtimeMs: _fakeTime - 40 * _day,
+      ),
     ],
     'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1/2024': [
-      const RemoteEntry(name: 'Italy', kind: EntryKind.dir),
+      const RemoteEntry(
+        name: 'Italy',
+        kind: EntryKind.dir,
+        mtimeMs: _fakeTime - 2 * _day,
+      ),
       const RemoteEntry(
         name: 'IMG_0001.jpg',
         kind: EntryKind.file,
         size: 4100000,
+        mtimeMs: _fakeTime - 266 * _day,
       ),
       const RemoteEntry(
         name: 'IMG_0002.jpg',
         kind: EntryKind.file,
         size: 3800000,
+        mtimeMs: _fakeTime - 5 * _day,
       ),
       const RemoteEntry(
         name: 'VID_0003.mp4',
         kind: EntryKind.file,
         size: 812000000,
+        mtimeMs: _fakeTime - _day,
       ),
     ],
     'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1/2024/Italy': [
-      const RemoteEntry(name: 'pisa.jpg', kind: EntryKind.file, size: 2900000),
+      const RemoteEntry(
+        name: 'pisa.jpg',
+        kind: EntryKind.file,
+        size: 2900000,
+        mtimeMs: _fakeTime - 268 * _day,
+      ),
     ],
     'b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1/2023': [],
     'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2/': [
-      const RemoteEntry(name: 'plan.md', kind: EntryKind.file, size: 12000),
+      const RemoteEntry(
+        name: 'plan.md',
+        kind: EntryKind.file,
+        size: 12000,
+        mtimeMs: _fakeTime - 268 * _day,
+      ),
     ],
   };
 
@@ -793,6 +828,71 @@ class FakeNode implements NodeClient {
       out[path] = null;
     }
     return out;
+  }
+
+  @override
+  Future<void> renameRemote(
+    String device,
+    String share,
+    String path,
+    String newName,
+  ) async {
+    _needOnline(device);
+    final (_, p) = _remoteShares[share]!;
+    if (!p.upload || p.delete == DeleteMode.deny) {
+      throw StateError("the other device doesn't allow this");
+    }
+    final cut = path.lastIndexOf('/');
+    final dir = cut < 0 ? '' : path.substring(0, cut);
+    final name = path.substring(cut + 1);
+    final list = _remoteTree['$share/$dir'];
+    if (list == null) throw StateError('not found');
+    if (list.any((e) => e.name == newName)) {
+      throw StateError('a file or folder has that name');
+    }
+    final i = list.indexWhere((e) => e.name == name);
+    if (i < 0) throw StateError('not found');
+    final e = list[i];
+    list[i] = RemoteEntry(
+      name: newName,
+      kind: e.kind,
+      size: e.size,
+      mtimeMs: e.mtimeMs,
+    );
+    final to = dir.isEmpty ? newName : '$dir/$newName';
+    for (final k in _remoteTree.keys.toList()) {
+      if (k == '$share/$path' || k.startsWith('$share/$path/')) {
+        _remoteTree['$share/$to${k.substring('$share/$path'.length)}'] =
+            _remoteTree.remove(k)!;
+      }
+    }
+  }
+
+  @override
+  Future<Map<String, RemoteEntry?>> statRemote(
+    String device,
+    String share,
+    List<String> paths,
+  ) async {
+    _needOnline(device);
+    RemoteEntry? find(String path) {
+      if (path.isEmpty) {
+        return _remoteTree.containsKey('$share/')
+            ? RemoteEntry(
+                name: _remoteShares[share]?.$1 ?? '',
+                kind: EntryKind.dir,
+                mtimeMs: _fakeTime,
+              )
+            : null;
+      }
+      final cut = path.lastIndexOf('/');
+      final dir = cut < 0 ? '' : path.substring(0, cut);
+      return _remoteTree['$share/$dir']
+          ?.where((e) => e.name == path.substring(cut + 1))
+          .firstOrNull;
+    }
+
+    return {for (final p in paths) p: find(p)};
   }
 
   @override

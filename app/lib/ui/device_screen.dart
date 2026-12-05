@@ -18,6 +18,7 @@ import 'drop.dart';
 import 'format.dart';
 import 'remote_browser.dart';
 import 'send_ahead.dart';
+import 'transfers_screen.dart' show TransferBar;
 import 'widgets.dart';
 
 /// One device: on desktop while it is online, [DeviceBrowser] (`d-remote`, `d-split`);
@@ -58,7 +59,17 @@ class _DeviceScreenState extends State<DeviceScreen> {
     return DeviceDropZone(
       device: id,
       fallback: online ? inboxTarget : target,
-      child: _body(context, d, queued, online),
+      child: isWide(context)
+          ? Column(
+              children: [
+                Expanded(child: _body(context, d, queued, online)),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(24, 0, 24, 16),
+                  child: TransferBar(),
+                ),
+              ],
+            )
+          : _body(context, d, queued, online),
     );
   }
 
@@ -76,6 +87,10 @@ class _DeviceScreenState extends State<DeviceScreen> {
       children: [
         Row(
           children: [
+            if (isWide(context)) ...[
+              const SidebarToggle(),
+              const SizedBox(width: 8),
+            ],
             DeviceAvatar(d, size: 48),
             const SizedBox(width: 16),
             Expanded(
@@ -132,17 +147,36 @@ class _DeviceScreenState extends State<DeviceScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: QueueTargetPicker(
-              device: id,
-              value: target,
-              onChanged: (v) => setState(() => target = v),
-            ),
-          ),
           SectionLabel('Waiting to send · ${queued.length}'),
           OfflineQueue(device: id, jobs: queued),
+          const SizedBox(height: 12),
+          // `d-offline` drop zone: the whole page takes drops, this says where they go.
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: c.faint, width: 1.5),
+            ),
+            child: Column(
+              children: [
+                Icon(Icons.file_download_outlined, size: 32, color: c.mute),
+                const SizedBox(height: 8),
+                Text(
+                  isWide(context)
+                      ? 'Drop files or folders to queue them for ${d.name}'
+                      : 'Queue files or folders for ${d.name}',
+                  style: t.titleSmall,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 10),
+                QueueTargetPicker(
+                  device: id,
+                  value: target,
+                  onChanged: (v) => setState(() => target = v),
+                ),
+              ],
+            ),
+          ),
           const SizedBox(height: 8),
           Row(
             children: [
