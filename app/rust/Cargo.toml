@@ -15,6 +15,7 @@ crate-type = ["cdylib", "staticlib"]
 # Must match the Dart package version in app/pubspec.yaml.
 flutter_rust_bridge = "=2.13.0"
 anyhow = "1"
+fs4.workspace = true
 localdrop-core.workspace = true
 localdrop-node = { workspace = true, features = ["system-keys"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }

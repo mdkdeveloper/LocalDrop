@@ -195,10 +195,53 @@ pub fn make_dir(path: &Path) -> Result<(), FsError> {
     }
 }
 
+/// Renames `from` to `to` (both already resolved in the same folder). Never replaces
+/// anything: a name taken by another file or folder is refused; changing only the case
+/// of a name is fine on case-insensitive volumes.
+pub fn rename(from: &Path, to: &Path) -> Result<(), FsError> {
+    fs::symlink_metadata(from)?;
+    if fs::symlink_metadata(to).is_ok() {
+        let same = matches!(
+            (fs::canonicalize(from), fs::canonicalize(to)),
+            (Ok(a), Ok(b)) if a == b
+        );
+        if !same {
+            return Err(FsError::Denied("a file or folder has that name"));
+        }
+    }
+    Ok(fs::rename(from, to)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::path::tests::tempdir;
+
+    #[test]
+    fn rename_never_replaces() {
+        let root = tempdir();
+        fs::write(root.join("a.txt"), b"a").unwrap();
+        fs::write(root.join("b.txt"), b"b").unwrap();
+        assert!(matches!(
+            rename(&root.join("a.txt"), &root.join("b.txt")),
+            Err(FsError::Denied(_))
+        ));
+        assert_eq!(fs::read(root.join("b.txt")).unwrap(), b"b");
+        rename(&root.join("a.txt"), &root.join("c.txt")).unwrap();
+        assert_eq!(fs::read(root.join("c.txt")).unwrap(), b"a");
+        // Only the case changes.
+        rename(&root.join("c.txt"), &root.join("C.txt")).unwrap();
+        let names: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(names.contains(&"C.txt".to_owned()), "{names:?}");
+        assert!(matches!(
+            rename(&root.join("missing"), &root.join("x")),
+            Err(FsError::NotFound)
+        ));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn listing_hides_internal_files_and_pages() {

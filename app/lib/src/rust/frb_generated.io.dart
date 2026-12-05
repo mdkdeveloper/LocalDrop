@@ -89,6 +89,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeviceFoldersDto dco_decode_box_autoadd_device_folders_dto(dynamic raw);
 
   @protected
+  DirEntryDto dco_decode_box_autoadd_dir_entry_dto(dynamic raw);
+
+  @protected
   JobDto dco_decode_box_autoadd_job_dto(dynamic raw);
 
   @protected
@@ -206,6 +209,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PathResultDto> dco_decode_list_path_result_dto(dynamic raw);
 
   @protected
+  Uint64List dco_decode_list_prim_u_64_strict(dynamic raw);
+
+  @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
   @protected
@@ -219,6 +225,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ShareDto> dco_decode_list_share_dto(dynamic raw);
+
+  @protected
+  List<StatDto> dco_decode_list_stat_dto(dynamic raw);
 
   @protected
   MeasureDto dco_decode_measure_dto(dynamic raw);
@@ -254,6 +263,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DestinationDto? dco_decode_opt_box_autoadd_destination_dto(dynamic raw);
 
   @protected
+  DirEntryDto? dco_decode_opt_box_autoadd_dir_entry_dto(dynamic raw);
+
+  @protected
   JobDto? dco_decode_opt_box_autoadd_job_dto(dynamic raw);
 
   @protected
@@ -264,6 +276,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+  @protected
+  Uint64List? dco_decode_opt_list_prim_u_64_strict(dynamic raw);
 
   @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
@@ -303,6 +318,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SourceChangesDto dco_decode_source_changes_dto(dynamic raw);
+
+  @protected
+  StatDto dco_decode_stat_dto(dynamic raw);
 
   @protected
   ThemeModeDto dco_decode_theme_mode_dto(dynamic raw);
@@ -399,6 +417,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DeviceFoldersDto sse_decode_box_autoadd_device_folders_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  DirEntryDto sse_decode_box_autoadd_dir_entry_dto(
     SseDeserializer deserializer,
   );
 
@@ -538,6 +561,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Uint64List sse_decode_list_prim_u_64_strict(SseDeserializer deserializer);
+
+  @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
   @protected
@@ -555,6 +581,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ShareDto> sse_decode_list_share_dto(SseDeserializer deserializer);
+
+  @protected
+  List<StatDto> sse_decode_list_stat_dto(SseDeserializer deserializer);
 
   @protected
   MeasureDto sse_decode_measure_dto(SseDeserializer deserializer);
@@ -600,6 +629,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  DirEntryDto? sse_decode_opt_box_autoadd_dir_entry_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   JobDto? sse_decode_opt_box_autoadd_job_dto(SseDeserializer deserializer);
 
   @protected
@@ -612,6 +646,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  Uint64List? sse_decode_opt_list_prim_u_64_strict(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
@@ -653,6 +692,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SourceChangesDto sse_decode_source_changes_dto(SseDeserializer deserializer);
+
+  @protected
+  StatDto sse_decode_stat_dto(SseDeserializer deserializer);
 
   @protected
   ThemeModeDto sse_decode_theme_mode_dto(SseDeserializer deserializer);
@@ -765,6 +807,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_device_folders_dto(
     DeviceFoldersDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_dir_entry_dto(
+    DirEntryDto self,
     SseSerializer serializer,
   );
 
@@ -934,6 +982,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_prim_u_64_strict(
+    Uint64List self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
   @protected
@@ -956,6 +1010,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_share_dto(List<ShareDto> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_stat_dto(List<StatDto> self, SseSerializer serializer);
 
   @protected
   void sse_encode_measure_dto(MeasureDto self, SseSerializer serializer);
@@ -1012,6 +1069,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_dir_entry_dto(
+    DirEntryDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_job_dto(
     JobDto? self,
     SseSerializer serializer,
@@ -1028,6 +1091,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_prim_u_64_strict(
+    Uint64List? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_list_prim_u_8_strict(
@@ -1082,6 +1151,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SourceChangesDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_stat_dto(StatDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_theme_mode_dto(ThemeModeDto self, SseSerializer serializer);

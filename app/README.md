@@ -115,11 +115,11 @@ tool/gen_tokens.dart   regenerates tokens.g.dart
 | Conflict | `conflict`, `d-conflict`, `mirror`, `d-mirror` | allowed modes; first answer wins; second confirm for *Replace the whole folder* |
 | Transfer details | `details`, `d-details` | totals, speed, file list with filter, *Retry failed* |
 | New network | `new-net`, `d-new-net` | banner: Trust / Not now / Never ask |
-| Device | `d-remote`, `d-offline`, `files-offline`, `files-root`, `send` | send files or a folder, queued jobs, send-ahead hint, its shared folders |
+| Device | `d-split`, `d-remote`, `d-offline`, `files-offline`, `files-root`, `send` | desktop: this PC and the device side by side or the device alone, in place; Size / Type / Modified columns, free space of drives, copy bar, transfer bar; offline: queue, drop zone with destination |
 | Remote folder, search | `files-remote`, `d-remote-folder`, `search`, `d-search`, `delete` | browse, select, download into a folder, delete, new folder, upload here |
 | Shared folders | `folders`, `empty-folders`, `add-share`, `d-add-share`, `share`, `d-defaults` | own shares, add / edit / stop sharing, inherited permissions, defaults |
 | Backups | `backups`, `d-backups`, `restore`, `clear-backups` | sets per folder, restore set or file, delete, clear all |
-| Settings | `settings`, `d-general`, `d-defaults` | receive folder and the one for offline queues, accepting files, theme, notification switches, backups, folder defaults |
+| Settings | `settings`, `d-general`, `d-settings`, `d-defaults`, `d-devices`, `d-networks`, `d-backups` | desktop: tabs General, Shared folders, App defaults, Devices, Networks, Backups; phone: a list. Receive folders, accepting files, theme, notifications, folder defaults |
 | Device details | `d-device`, `device` | accept policy and receive folders per device, forget |
 | Tray, notifications | `d-tray` | desktop: devices with progress, pause all, send files…, settings, quit |
 | Permissions | `perms` | Android: nearby devices, notifications, background, all files, Wi-Fi name; after joining and in Settings |

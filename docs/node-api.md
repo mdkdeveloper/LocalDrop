@@ -173,6 +173,8 @@ each state: [transfers.md](transfers.md#job-actions).
 | `download(peer, share, paths, to) -> JobId` | `files-remote`, `d-split` |
 | `delete_remote(peer, share, paths) -> Vec<(path, Option<error>)>` | `delete`, `d-delete` |
 | `make_dir(peer, share, path)` | `files-remote` |
+| `rename_remote(peer, share, path, new_name)` | `d-remote-folder` |
+| `stat_remote(peer, share, paths) -> Vec<(path, Option<DirEntry>)>` | `d-remote` (Modified of each share) |
 
 All of them ✔ since M4a; they need the peer online and fail with `PermissionDenied`
 or `NotFound` from the owner. A download lands in `to` without an accept dialog.

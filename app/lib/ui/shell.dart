@@ -4,8 +4,8 @@ import '../app.dart';
 import '../node/models.dart';
 import '../state/app_state.dart';
 import '../theme/theme.dart';
+import 'device_browser.dart' show PhoneBrowser;
 import 'device_screen.dart';
-import 'devices_screen.dart';
 import 'drop.dart';
 import 'dialogs.dart';
 import 'known_devices.dart';
@@ -63,6 +63,9 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> {
   Place _place = const SectionPlace(Section.transfers);
   SettingsTab _settingsTab = SettingsTab.general;
+
+  /// Phones: the device on the right tab of *Files*.
+  String? _phoneDevice;
   final _shown = <String>{};
   AppState? _state;
 
@@ -178,7 +181,15 @@ class _ShellState extends State<Shell> {
     }
   }
 
-  void _go(Place p) => setState(() => _place = p);
+  void _go(Place p) => setState(() {
+    // Desktop: shared folders are a tab of Settings (`d-settings`).
+    if (p == const SectionPlace(Section.folders) && isWide(context)) {
+      _settingsTab = SettingsTab.folders;
+      _place = const SectionPlace(Section.settings);
+    } else {
+      _place = p;
+    }
+  });
 
   /// Shows what a clicked notification is about.
   void _showFocus(AppNotification n) {
@@ -217,8 +228,9 @@ class _ShellState extends State<Shell> {
 
   Widget _content(Place p) => switch (p) {
     SectionPlace(section: Section.transfers) => const TransfersScreen(),
-    SectionPlace(section: Section.files) => DevicesScreen(
-      onOpen: (id) => _openDevice(id),
+    SectionPlace(section: Section.files) => PhoneBrowser(
+      device: _phoneDevice,
+      onDevice: (id) => setState(() => _phoneDevice = id),
       onTransfers: () => _go(const SectionPlace(Section.transfers)),
     ),
     SectionPlace(section: Section.folders) => const FoldersScreen(),
@@ -280,33 +292,47 @@ class _ShellState extends State<Shell> {
     if (isWide(context)) {
       _go(DevicePlace(id));
     } else {
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => Scaffold(appBar: AppBar(), body: DeviceScreen(id)),
-        ),
-      );
+      // Phones: the device's tab in Files, not a page of its own (`files-root`).
+      setState(() {
+        _phoneDevice = id;
+        _place = const SectionPlace(Section.files);
+      });
     }
   }
 
   Widget _desktop(BuildContext context) {
-    // A phone tab that has no desktop place (Files) maps to Transfers.
-    final place =
-        _place is SectionPlace &&
-            (_place as SectionPlace).section != Section.settings &&
-            (_place as SectionPlace).section != Section.transfers &&
-            (_place as SectionPlace).section != Section.folders
-        ? const SectionPlace(Section.transfers)
-        : _place;
+    // Phone tabs without a desktop place: Files maps to Transfers, Folders to the
+    // Shared folders tab of Settings.
+    final place = switch (_place) {
+      SectionPlace(section: Section.files) => const SectionPlace(
+        Section.transfers,
+      ),
+      SectionPlace(section: Section.folders) => const SectionPlace(
+        Section.settings,
+      ),
+      final p => p,
+    };
+    if (_place == const SectionPlace(Section.folders)) {
+      _settingsTab = SettingsTab.folders;
+    }
     return Scaffold(
       body: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _Sidebar(place: place, onGo: _go),
+          // Settings and the first search keep it: they have no other way out.
+          ValueListenableBuilder(
+            valueListenable: sidebarShown,
+            builder: (context, shown, _) =>
+                shown ||
+                    place == const SectionPlace(Section.settings) ||
+                    place == const LookingPlace()
+                ? _Sidebar(place: place, onGo: _go)
+                : const SizedBox.shrink(),
+          ),
           Expanded(
             child: Column(
               children: [
                 _Toolbar(
-                  title: _title(place),
                   onNetworks: () => showNetworkMenu(
                     context,
                     onSettings: _openNetworkSettings,
@@ -321,13 +347,6 @@ class _ShellState extends State<Shell> {
       ),
     );
   }
-
-  String _title(Place p) => switch (p) {
-    SectionPlace(section: Section.settings) => 'Settings',
-    DevicePlace(:final id) => AppScope.of(context).nameOf(id),
-    SectionPlace() ||
-    LookingPlace() => '', // these screens have their own header
-  };
 
   Widget _phone(BuildContext context) {
     final section = switch (_place) {
@@ -533,12 +552,6 @@ class _Sidebar extends StatelessWidget {
             onTap: () => onGo(const SectionPlace(Section.transfers)),
           ),
           _SideItem(
-            selected: place == const SectionPlace(Section.folders),
-            lead: Icon(Icons.folder_shared_outlined, color: c.mute),
-            title: 'Shared folders',
-            onTap: () => onGo(const SectionPlace(Section.folders)),
-          ),
-          _SideItem(
             selected: place == const SectionPlace(Section.settings),
             lead: Icon(Icons.settings_outlined, color: c.mute),
             title: 'Settings',
@@ -615,10 +628,10 @@ class _SideItem extends StatelessWidget {
   }
 }
 
-/// Desktop top bar: where you are, and the discovery pill with the network menu.
+/// Desktop top bar: the discovery pill with the network menu. Every place has its own
+/// header below it (`d-split`, `d-transfers`, `d-settings`, …).
 class _Toolbar extends StatelessWidget {
-  const _Toolbar({required this.title, required this.onNetworks});
-  final String title;
+  const _Toolbar({required this.onNetworks});
   final VoidCallback onNetworks;
 
   @override
@@ -632,13 +645,7 @@ class _Toolbar extends StatelessWidget {
       ),
       child: Row(
         children: [
-          Expanded(
-            child: Text(
-              title,
-              style: Theme.of(context).textTheme.titleMedium,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
+          const Spacer(),
           DiscoveryPill(onOpen: onNetworks),
         ],
       ),

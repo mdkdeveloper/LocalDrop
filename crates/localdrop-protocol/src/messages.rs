@@ -521,6 +521,15 @@ pub enum Request {
         /// Relative path of the new folder.
         path: String,
     },
+    /// Rename a file or folder in its folder (needs `upload` and `delete ≠ Deny`).
+    Rename {
+        /// Share id.
+        share_id: ShareId,
+        /// Relative path of the file or folder.
+        path: String,
+        /// New name (one component).
+        new_name: String,
+    },
 }
 
 /// Answer to a [`Request`].

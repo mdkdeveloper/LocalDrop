@@ -7,11 +7,14 @@ import '../app.dart';
 import '../node/models.dart';
 import '../node/node_client.dart';
 import '../theme/theme.dart';
-import 'device_screen.dart' show SendButton;
+import 'device_screen.dart' show DeviceScreen, SendButton;
+import 'devices_screen.dart' show DevicesScreen;
 import 'drop.dart';
 import 'folders_screen.dart' show PermChips;
 import 'format.dart';
-import 'remote_browser.dart' show RemoteSearchScreen;
+import 'networks.dart' show DiscoveryOffCard, PausedBar, showConnectByAddress;
+import 'settings_screen.dart' show openNetworksPage;
+import 'transfers_screen.dart' show TransferBar;
 import 'widgets.dart';
 
 /// How an online device's folders are shown on desktop: only its folders
@@ -59,11 +62,77 @@ class RemotePane extends ChangeNotifier {
   String? error;
   final selected = <String>{};
 
+  /// Share id → modification time of its folder (root list, Modified column).
+  final shareTimes = <String, int>{};
+
+  /// A search on the device (`d-search`), shown instead of the folders while set.
+  String? query;
+  List<RemoteEntry>? hits;
+  List<int>? hitsNext;
+  String? scope;
+
+  /// Selected hits, as `share/path`.
+  final hitsSelected = <String>{};
+
   bool get canBack => _back.isNotEmpty;
   bool get canForward => _forward.isNotEmpty;
 
+  List<RemoteEntry> get scopedHits => [
+    for (final h in hits ?? const <RemoteEntry>[])
+      if (scope == null || h.shareId == scope) h,
+  ];
+
+  Future<void> search(String q, {bool more = false}) async {
+    query = q;
+    if (!more) {
+      hits = null;
+      hitsNext = null;
+      hitsSelected.clear();
+      error = null;
+    }
+    notifyListeners();
+    try {
+      final page = await node.search(device, q, cursor: more ? hitsNext : null);
+      if (query != q) return;
+      hits = [if (more) ...?hits, ...page.entries];
+      hitsNext = page.next;
+    } catch (e) {
+      if (query != q) return;
+      hits = const [];
+      error = e is StateError ? e.message : '$e';
+    }
+    notifyListeners();
+  }
+
+  void clearSearch() {
+    query = null;
+    hits = null;
+    hitsNext = null;
+    scope = null;
+    hitsSelected.clear();
+    error = null;
+    notifyListeners();
+  }
+
+  void setScope(String? share) {
+    scope = share;
+    hitsSelected.clear();
+    notifyListeners();
+  }
+
+  void toggleHit(RemoteEntry h, bool on) {
+    final key = '${h.shareId}/${h.path}';
+    on ? hitsSelected.add(key) : hitsSelected.remove(key);
+    notifyListeners();
+  }
+
   /// Upload target here: a share folder with *Upload*, or the device's inbox at the root.
   bool get canReceive => loc.share == null || loc.share!.perms.upload;
+
+  /// Size of the selected files (folders count as nothing: their size isn't listed).
+  int get selectedBytes => (entries ?? const <RemoteEntry>[])
+      .where((e) => selected.contains(e.path))
+      .fold(0, (a, e) => a + e.size);
 
   Future<void> load({bool more = false}) async {
     final here = loc;
@@ -73,6 +142,15 @@ class RemotePane extends ChangeNotifier {
         if (!identical(here, loc)) return;
         shares = list;
         entries = null;
+        for (final sh in list) {
+          try {
+            final st = await node.statRemote(device, sh.id, const ['']);
+            final t = st['']?.mtimeMs ?? 0;
+            if (t > 0) shareTimes[sh.id] = t;
+          } catch (_) {
+            // No time is fine: the column shows a dash.
+          }
+        }
       } else {
         final page = await node.listDir(
           device,
@@ -176,13 +254,26 @@ class LocalPane extends ChangeNotifier {
   String? error;
   final selected = <String>{};
 
+  /// Free and total bytes per drive, for the overview.
+  final space = <String, (int, int)>{};
+
   bool get canBack => _back.isNotEmpty;
   bool get canForward => _forward.isNotEmpty;
+
+  int get selectedBytes => (entries ?? const <LocalEntry>[])
+      .where((e) => !e.isDir && selected.contains(e.path))
+      .fold(0, (a, e) => a + e.size);
 
   Future<void> load() async {
     final here = loc;
     try {
       shares ??= await node.shares();
+      if (here.dir == null && !here.sharesList) {
+        for (final (_, path) in _drives()) {
+          final v = await node.diskSpace(path);
+          if (v != null) space[path] = v;
+        }
+      }
       final dir = here.dir;
       if (dir != null) {
         final list = <LocalEntry>[];
@@ -262,8 +353,24 @@ class LocalPane extends ChangeNotifier {
   }
 }
 
-/// Drives of this computer: letters on Windows, `/` elsewhere.
+/// Android's shared storage (`/storage/emulated/0`).
+const _androidStorage = '/storage/emulated/0';
+
+/// Drives of this computer: letters on Windows, `/` elsewhere; on Android the internal
+/// storage and SD cards (`files-local` › Storage).
 List<(String, String)> _drives() {
+  if (Platform.isAndroid) {
+    final cards = <(String, String)>[];
+    try {
+      for (final d in Directory('/storage').listSync().whereType<Directory>()) {
+        final n = _lastName(d.path);
+        if (n != 'emulated' && n != 'self') cards.add(('SD card ($n)', d.path));
+      }
+    } on FileSystemException {
+      // Not readable: only the internal storage.
+    }
+    return [('Internal storage', _androidStorage), ...cards];
+  }
   if (Platform.isWindows) {
     return [
       for (final l in 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split(''))
@@ -280,6 +387,19 @@ List<(String, String)> _drives() {
 
 /// The usual folders of the user, those that exist.
 List<(String, String)> _places(String? inbox) {
+  if (Platform.isAndroid) {
+    return [
+      for (final (n, p) in const [
+        ('Downloads', 'Download'),
+        ('DCIM / Camera', 'DCIM/Camera'),
+        ('Documents', 'Documents'),
+        ('Pictures', 'Pictures'),
+      ])
+        if (Directory('$_androidStorage/$p').existsSync())
+          (n, '$_androidStorage/$p'),
+      if (inbox != null) ('LocalDrop inbox', inbox),
+    ];
+  }
   final home =
       Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
   final sep = Platform.pathSeparator;
@@ -305,42 +425,13 @@ class DeviceBrowser extends StatefulWidget {
   State<DeviceBrowser> createState() => _DeviceBrowserState();
 }
 
-class _DeviceBrowserState extends State<DeviceBrowser> {
-  late RemotePane _remote;
-  late LocalPane _local;
-  _Side _active = _Side.remote;
-  String? _inbox;
-  bool _started = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_started) return;
-    _started = true;
-    final node = AppScope.of(context).node;
-    _remote = RemotePane(node, widget.device)..load();
-    _local = LocalPane(node)..load();
-    node.inboxDir().then((d) {
-      if (mounted) setState(() => _inbox = d);
-    });
-  }
-
-  @override
-  void didUpdateWidget(DeviceBrowser old) {
-    super.didUpdateWidget(old);
-    if (old.device != widget.device) {
-      _remote.dispose();
-      _remote = RemotePane(AppScope.of(context).node, widget.device)..load();
-      _active = _Side.remote;
-    }
-  }
-
-  @override
-  void dispose() {
-    _remote.dispose();
-    _local.dispose();
-    super.dispose();
-  }
+/// What both browsers do with the two panes: copy either way, delete, rename, make
+/// a folder (`d-split`, `files-remote`).
+mixin _PaneActions<T extends StatefulWidget> on State<T> {
+  String get _device;
+  RemotePane get _remote;
+  LocalPane get _local;
+  String? get _inbox;
 
   String _err(Object e) => e is StateError ? e.message : '$e';
 
@@ -350,7 +441,7 @@ class _DeviceBrowserState extends State<DeviceBrowser> {
     final share = _remote.loc.share;
     if (share == null || paths.isEmpty) return;
     try {
-      await s.node.download(widget.device, share.id, paths, to);
+      await s.node.download(_device, share.id, paths, to);
       _remote.selected.clear();
       setState(() {});
     } catch (e) {
@@ -364,13 +455,13 @@ class _DeviceBrowserState extends State<DeviceBrowser> {
     if (paths.isEmpty) return;
     final share = _remote.loc.share;
     if (share != null && !share.perms.upload) {
-      s.reportError("${s.nameOf(widget.device)} doesn't allow uploads here.");
+      s.reportError("${s.nameOf(_device)} doesn't allow uploads here.");
       return;
     }
     if (share == null) {
-      await s.send(widget.device, paths);
+      await s.send(_device, paths);
     } else {
-      await s.sendToShare(widget.device, share.id, _remote.loc.path, paths);
+      await s.sendToShare(_device, share.id, _remote.loc.path, paths);
     }
     _local.selected.clear();
     setState(() {});
@@ -398,8 +489,8 @@ class _DeviceBrowserState extends State<DeviceBrowser> {
     if (share == null || _remote.selected.isEmpty) return;
     final n = _remote.selected.length;
     final where = share.perms.delete == DeleteMode.trash
-        ? 'They go to the Trash on ${s.nameOf(widget.device)}.'
-        : 'They are deleted permanently on ${s.nameOf(widget.device)}.';
+        ? 'They go to the Trash on ${s.nameOf(_device)}.'
+        : 'They are deleted permanently on ${s.nameOf(_device)}.';
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -421,7 +512,7 @@ class _DeviceBrowserState extends State<DeviceBrowser> {
     if (ok != true) return;
     try {
       final r = await s.node.deleteRemote(
-        widget.device,
+        _device,
         share.id,
         _remote.selected.toList(),
       );
@@ -454,7 +545,7 @@ class _DeviceBrowserState extends State<DeviceBrowser> {
         ? name.trim()
         : '${_remote.loc.path}/${name.trim()}';
     try {
-      await s.node.makeDir(widget.device, share.id, path);
+      await s.node.makeDir(_device, share.id, path);
       await _remote.load();
     } catch (e) {
       s.reportError(_err(e));
@@ -473,23 +564,279 @@ class _DeviceBrowserState extends State<DeviceBrowser> {
     await _send(paths);
   }
 
-  void _search() {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => Dialog(
-        clipBehavior: Clip.antiAlias,
-        child: SizedBox(
-          width: 560,
-          height: 520,
-          child: RemoteSearchScreen(
-            device: widget.device,
-            onOpen: (share, folder) {
-              _remote.open(RemoteLoc(share, folder));
-              setState(() => _active = _Side.remote);
-            },
+  Future<void> _rename() async {
+    final s = AppScope.of(context);
+    final share = _remote.loc.share;
+    if (share == null || _remote.selected.length != 1) return;
+    final path = _remote.selected.single;
+    final old = _lastName(path);
+    final name = await askText(
+      context,
+      title: 'Rename',
+      label: 'Name',
+      initial: old,
+      action: 'Rename',
+    );
+    if (name == null || name.trim().isEmpty || name.trim() == old) return;
+    try {
+      await s.node.renameRemote(_device, share.id, path, name.trim());
+      _remote.selected.clear();
+      await _remote.load();
+    } catch (e) {
+      s.reportError(_err(e));
+    }
+  }
+}
+
+class _DeviceBrowserState extends State<DeviceBrowser>
+    with _PaneActions<DeviceBrowser> {
+  @override
+  late RemotePane _remote;
+  @override
+  late LocalPane _local;
+  @override
+  String get _device => widget.device;
+  _Side _active = _Side.remote;
+  @override
+  String? _inbox;
+  final _q = TextEditingController();
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    final node = AppScope.of(context).node;
+    _remote = RemotePane(node, widget.device)..load();
+    _local = LocalPane(node)..load();
+    node.inboxDir().then((d) {
+      if (mounted) setState(() => _inbox = d);
+    });
+  }
+
+  @override
+  void didUpdateWidget(DeviceBrowser old) {
+    super.didUpdateWidget(old);
+    if (old.device != widget.device) {
+      _remote.dispose();
+      _remote = RemotePane(AppScope.of(context).node, widget.device)..load();
+      _active = _Side.remote;
+    }
+  }
+
+  @override
+  void dispose() {
+    _q.dispose();
+    _remote.dispose();
+    _local.dispose();
+    super.dispose();
+  }
+
+  void _clearSearch() {
+    _q.clear();
+    _remote.clearSearch();
+  }
+
+  RemoteShare? _shareOf(RemoteEntry h) =>
+      (_remote.shares ?? const <RemoteShare>[])
+          .where((x) => x.id == h.shareId)
+          .firstOrNull;
+
+  /// Leaves the results for the folder a hit is in (a folder hit: the folder itself).
+  void _showInFolder(RemoteEntry h, {bool itself = false}) {
+    final share = _shareOf(h);
+    if (share == null) return;
+    final cut = h.path.lastIndexOf('/');
+    final folder = itself ? h.path : (cut < 0 ? '' : h.path.substring(0, cut));
+    _clearSearch();
+    _remote.open(RemoteLoc(share, folder));
+    setState(() => _active = _Side.remote);
+  }
+
+  List<RemoteEntry> get _selectedHits => [
+    for (final h in _remote.scopedHits)
+      if (_remote.hitsSelected.contains('${h.shareId}/${h.path}')) h,
+  ];
+
+  /// Downloads the selected hits into the receive folder, one request per share.
+  Future<void> _downloadHits() async {
+    final s = AppScope.of(context);
+    final to = _inbox ?? await s.node.inboxDir();
+    final byShare = <String, List<String>>{};
+    for (final h in _selectedHits) {
+      byShare.putIfAbsent(h.shareId, () => []).add(h.path);
+    }
+    try {
+      for (final MapEntry(key: share, value: paths) in byShare.entries) {
+        await s.node.download(widget.device, share, paths, to);
+      }
+      _remote.hitsSelected.clear();
+      setState(() {});
+    } catch (e) {
+      s.reportError(_err(e));
+    }
+  }
+
+  /// `d-search`: what the search found, instead of the folders.
+  Widget _searchView(BuildContext context, String name) {
+    final t = Theme.of(context).textTheme;
+    final c = context.ld;
+    final all = _remote.hits;
+    final hits = _remote.scopedHits;
+    final shares = _remote.shares ?? const <RemoteShare>[];
+    final q = _remote.query ?? '';
+    String folderOf(RemoteEntry h) {
+      final cut = h.path.lastIndexOf('/');
+      return [
+        _shareOf(h)?.name ?? '',
+        if (cut > 0) ...h.path.substring(0, cut).split('/'),
+      ].join(' / ');
+    }
+
+    final Widget list;
+    if (all == null) {
+      list = const Center(child: CircularProgressIndicator());
+    } else if (hits.isEmpty) {
+      list = EmptyState(
+        icon: Icons.search_off,
+        title: _remote.error == null ? 'Nothing found' : 'Search failed',
+        body:
+            _remote.error ??
+            'No file or folder name in the folders $name shares with you contains “$q”.',
+      );
+    } else {
+      list = ListView(
+        children: [
+          const _HeaderRow([('Folder', 220), ('Size', 84), ('Modified', 116)]),
+          for (final h in hits)
+            _Row(
+              key: Key('hit-${h.path}'),
+              icon: h.kind == EntryKind.dir
+                  ? Icons.folder_outlined
+                  : Icons.description_outlined,
+              accent: h.kind == EntryKind.dir,
+              title: h.name,
+              selected: _remote.hitsSelected.contains('${h.shareId}/${h.path}'),
+              onSelect: (on) => _remote.toggleHit(h, on),
+              cells: [
+                (folderOf(h), 220),
+                (h.kind == EntryKind.dir ? '—' : formatBytes(h.size), 84),
+                (
+                  _formatDay(
+                    h.mtimeMs == 0
+                        ? null
+                        : DateTime.fromMillisecondsSinceEpoch(h.mtimeMs),
+                  ),
+                  116,
+                ),
+              ],
+              onOpen: h.kind == EntryKind.dir
+                  ? () => _showInFolder(h, itself: true)
+                  : null,
+            ),
+          if (_remote.hitsNext != null)
+            ListTile(
+              title: Text('Show more', style: TextStyle(color: c.accent)),
+              onTap: () => _remote.search(q, more: true),
+            ),
+        ],
+      );
+    }
+    return Container(
+      decoration: BoxDecoration(
+        color: c.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: c.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            child: Wrap(
+              spacing: 16,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      all == null
+                          ? 'Searching for “$q”…'
+                          : '${hits.length} result${hits.length == 1 ? '' : 's'} for “$q”',
+                      style: t.titleLarge,
+                    ),
+                    Text(
+                      'In folders shared with you · names only',
+                      style: t.bodySmall,
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('All folders'),
+                      selected: _remote.scope == null,
+                      onSelected: (_) => _remote.setScope(null),
+                    ),
+                    for (final sh in shares.where((x) => x.perms.browse))
+                      ChoiceChip(
+                        label: Text(sh.name),
+                        selected: _remote.scope == sh.id,
+                        onSelected: (_) => _remote.setScope(sh.id),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: c.line),
+          Expanded(child: list),
+        ],
+      ),
+    );
+  }
+
+  /// `d-search` actions.
+  Widget _searchBar(BuildContext context, String name) {
+    final t = Theme.of(context).textTheme;
+    final sel = _selectedHits;
+    final canDownload =
+        sel.isNotEmpty &&
+        sel.every((h) => _shareOf(h)?.perms.download ?? false) &&
+        _inbox != null;
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            sel.isEmpty
+                ? 'The search runs on $name. Folders it doesn’t share with you are '
+                      'never searched.'
+                : '${sel.length} selected · '
+                      '${formatBytes(sel.fold(0, (a, h) => a + h.size))}',
+            style: sel.isEmpty
+                ? t.bodySmall
+                : t.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
           ),
         ),
-      ),
+        OutlinedButton(
+          key: const Key('show-in-folder'),
+          onPressed: sel.length == 1 ? () => _showInFolder(sel.single) : null,
+          child: const Text('Show in folder'),
+        ),
+        const SizedBox(width: 8),
+        FilledButton(
+          key: const Key('search-download'),
+          onPressed: canDownload ? _downloadHits : null,
+          child: const Text('Download'),
+        ),
+      ],
     );
   }
 
@@ -508,8 +855,11 @@ class _DeviceBrowserState extends State<DeviceBrowser> {
     final c = context.ld;
     final name = s.nameOf(widget.device);
     final split = mode == BrowseMode.split;
+    final searching = _remote.query != null;
     final toolbar = Row(
       children: [
+        const SidebarToggle(),
+        const SizedBox(width: 8),
         if (split) ...[
           Text('This PC', style: t.titleMedium),
           Padding(
@@ -526,11 +876,27 @@ class _DeviceBrowserState extends State<DeviceBrowser> {
         ] else
           Expanded(child: _deviceHead(context)),
         if (split) const Spacer(),
-        IconButton(
-          key: const Key('browse-search'),
-          tooltip: 'Search $name',
-          icon: const Icon(Icons.search),
-          onPressed: _search,
+        SizedBox(
+          width: split ? 200 : 240,
+          child: TextField(
+            key: const Key('browse-search'),
+            controller: _q,
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: 'Search $name',
+              prefixIcon: const Icon(Icons.search, size: 18),
+              suffixIcon: _remote.query == null
+                  ? null
+                  : IconButton(
+                      key: const Key('search-clear'),
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.close, size: 18),
+                      onPressed: _clearSearch,
+                    ),
+            ),
+            onSubmitted: (v) =>
+                v.trim().isEmpty ? _clearSearch() : _remote.search(v.trim()),
+          ),
         ),
         const SizedBox(width: 8),
         SegmentedButton<BrowseMode>(
@@ -578,7 +944,9 @@ class _DeviceBrowserState extends State<DeviceBrowser> {
           toolbar,
           const SizedBox(height: 12),
           Expanded(
-            child: split
+            child: searching
+                ? _searchView(context, name)
+                : split
                 ? Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -604,7 +972,12 @@ class _DeviceBrowserState extends State<DeviceBrowser> {
                 : remotePane,
           ),
           const SizedBox(height: 12),
-          split ? _copyBar(context, name) : _remoteBar(context),
+          searching
+              ? _searchBar(context, name)
+              : split
+              ? _copyBar(context, name)
+              : _remoteBar(context),
+          const TransferBar(),
         ],
       ),
     );
@@ -723,34 +1096,90 @@ class _DeviceBrowserState extends State<DeviceBrowser> {
     );
   }
 
-  /// `d-remote` actions: download to a picked folder, delete.
+  /// `d-remote` / `d-remote-folder` actions: delete, download to a picked folder, or
+  /// download into the receive folder.
   Widget _remoteBar(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final share = _remote.loc.share;
     final n = _remote.selected.length;
+    // *Open*: the one selected folder.
+    final openable = n == 1
+        ? (_remote.entries ?? const <RemoteEntry>[])
+              .where(
+                (e) =>
+                    e.path == _remote.selected.single &&
+                    e.kind == EntryKind.dir,
+              )
+              .firstOrNull
+              ?.path
+        : null;
+    final where = share == null
+        ? ''
+        : [
+            share.name,
+            ..._remote.loc.path.split('/').where((x) => x.isNotEmpty),
+          ].join(' / ');
     return Row(
       children: [
         Expanded(
           child: Text(
             share == null
-                ? 'Only folders this device shares with you are listed.'
-                : '$n selected',
-            style: t.bodySmall,
+                ? 'Only folders this device shares with you are listed. Drop files on '
+                      'Inbox or on a folder you can upload to.'
+                : n > 0
+                ? '$n selected · ${formatBytes(_remote.selectedBytes)}'
+                : share.perms.upload
+                ? 'Drop files here to upload into $where. Downloads go to your '
+                      'receive folder unless you pick another.'
+                : 'Downloads go to your receive folder unless you pick another.',
+            style: n > 0
+                ? t.bodyMedium?.copyWith(fontWeight: FontWeight.w600)
+                : t.bodySmall,
           ),
         ),
-        if (share != null && share.perms.delete != DeleteMode.deny)
+        if (share != null) ...[
+          OutlinedButton(
+            key: const Key('open-remote'),
+            onPressed: openable == null
+                ? null
+                : () => _remote.open(RemoteLoc(share, openable)),
+            child: const Text('Open'),
+          ),
+          const SizedBox(width: 8),
+        ],
+        if (share != null &&
+            share.perms.upload &&
+            share.perms.delete != DeleteMode.deny) ...[
+          OutlinedButton(
+            key: const Key('rename-remote'),
+            onPressed: n == 1 ? _rename : null,
+            child: const Text('Rename'),
+          ),
+          const SizedBox(width: 8),
+        ],
+        if (share != null && share.perms.delete != DeleteMode.deny) ...[
           OutlinedButton(
             key: const Key('delete-remote'),
             onPressed: n > 0 ? _delete : null,
             child: const Text('Delete'),
           ),
-        const SizedBox(width: 8),
-        if (share == null || share.perms.download)
+          const SizedBox(width: 8),
+        ],
+        if (share != null && share.perms.download) ...[
+          OutlinedButton(
+            key: const Key('download-to'),
+            onPressed: n > 0 ? _downloadPicked : null,
+            child: const Text('Download to…'),
+          ),
+          const SizedBox(width: 8),
           FilledButton(
             key: const Key('download'),
-            onPressed: n > 0 ? _downloadPicked : null,
+            onPressed: n > 0 && _inbox != null
+                ? () => _download(_remote.selected.toList(), _inbox!)
+                : null,
             child: const Text('Download'),
           ),
+        ],
       ],
     );
   }
@@ -771,12 +1200,16 @@ class _PaneHead extends StatelessWidget {
     required this.onForward,
     required this.onUp,
     this.actions = const [],
+    this.compact = false,
   });
   final List<String> crumbs;
   final VoidCallback? onBack;
   final VoidCallback? onForward;
   final VoidCallback? onUp;
   final List<Widget> actions;
+
+  /// Phone path bar (`path_bar`): only *Up*.
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -786,16 +1219,18 @@ class _PaneHead extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(6, 6, 8, 6),
       child: Row(
         children: [
-          IconButton(
-            tooltip: 'Back',
-            icon: const Icon(Icons.arrow_back, size: 18),
-            onPressed: onBack,
-          ),
-          IconButton(
-            tooltip: 'Forward',
-            icon: const Icon(Icons.arrow_forward, size: 18),
-            onPressed: onForward,
-          ),
+          if (!compact) ...[
+            IconButton(
+              tooltip: 'Back',
+              icon: const Icon(Icons.arrow_back, size: 18),
+              onPressed: onBack,
+            ),
+            IconButton(
+              tooltip: 'Forward',
+              icon: const Icon(Icons.arrow_forward, size: 18),
+              onPressed: onForward,
+            ),
+          ],
           IconButton(
             tooltip: 'Up',
             icon: const Icon(Icons.arrow_upward, size: 18),
@@ -844,6 +1279,7 @@ class _Row extends StatelessWidget {
     this.onSelect,
     this.onOpen,
     this.accent = false,
+    this.cells,
   });
   final IconData icon;
   final String title;
@@ -853,6 +1289,9 @@ class _Row extends StatelessWidget {
   final ValueChanged<bool>? onSelect;
   final VoidCallback? onOpen;
   final bool accent;
+
+  /// Detail columns: text and width.
+  final List<(String, double)>? cells;
 
   @override
   Widget build(BuildContext context) {
@@ -887,8 +1326,22 @@ class _Row extends StatelessWidget {
                 ),
               ),
               if (trailing != null) ...[const SizedBox(width: 8), trailing!],
+              for (final (text, width) in cells ?? const <(String, double)>[])
+                SizedBox(
+                  width: width,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: Text(
+                      text,
+                      style: Theme.of(context).textTheme.bodySmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
               if (onOpen != null)
-                Icon(Icons.chevron_right, size: 18, color: c.faint),
+                Icon(Icons.chevron_right, size: 18, color: c.faint)
+              else if (cells != null)
+                const SizedBox(width: 18),
             ],
           ),
         ),
@@ -896,6 +1349,143 @@ class _Row extends StatelessWidget {
     );
   }
 }
+
+/// Detail columns of the file lists (`d-split`, `d-remote-folder`: Size, Type,
+/// Modified); narrow panes drop Type, then Modified.
+enum _Col {
+  size('Size', 84),
+  type('Type', 124),
+  modified('Modified', 116);
+
+  const _Col(this.title, this.width);
+  final String title;
+  final double width;
+
+  /// None on a phone: size and date go under the name (`files-remote`).
+  static List<_Col> fitting(double width) => width >= 520
+      ? values
+      : width >= 400
+      ? const [size, modified]
+      : const [];
+}
+
+/// The column titles above a file list.
+class _HeaderRow extends StatelessWidget {
+  const _HeaderRow(this.cols);
+
+  /// Title and width of each detail column.
+  final List<(String, double)> cols;
+
+  _HeaderRow.of(List<_Col> cols)
+    : this([for (final c in cols) (c.title, c.width)]);
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.labelSmall
+        ?.copyWith(color: context.ld.mute, fontWeight: FontWeight.w600);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+      child: Row(
+        children: [
+          const SizedBox(width: 70),
+          Expanded(child: Text('Name', style: style)),
+          for (final (title, width) in cols)
+            SizedBox(
+              width: width,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 12),
+                child: Text(title, style: style),
+              ),
+            ),
+          const SizedBox(width: 18),
+        ],
+      ),
+    );
+  }
+}
+
+/// What kind of file a name is, for the Type column.
+String _typeOf(String name, {required bool dir}) {
+  if (dir) return 'Folder';
+  final dot = name.lastIndexOf('.');
+  if (dot <= 0 || dot == name.length - 1) return 'File';
+  final ext = name.substring(dot + 1).toLowerCase();
+  return switch (ext) {
+    'jpg' || 'jpeg' => 'JPEG image',
+    'png' => 'PNG image',
+    'gif' => 'GIF image',
+    'heic' => 'HEIC image',
+    'webp' => 'WebP image',
+    'mp4' => 'MP4 video',
+    'mov' => 'MOV video',
+    'mkv' => 'MKV video',
+    'mp3' => 'MP3 audio',
+    'wav' => 'WAV audio',
+    'flac' => 'FLAC audio',
+    'pdf' => 'PDF document',
+    'txt' => 'Text',
+    'md' => 'Markdown',
+    'doc' || 'docx' => 'Word document',
+    'xls' || 'xlsx' => 'Excel sheet',
+    'zip' => 'ZIP archive',
+    '7z' => '7z archive',
+    'rar' => 'RAR archive',
+    'exe' || 'msi' => 'Application',
+    'apk' => 'Android package',
+    _ => '${ext.toUpperCase()} file',
+  };
+}
+
+const _months = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+/// "Today, 09:12", "Yesterday", "12 Mar", "3 Jan 2023".
+String _formatDay(DateTime? d, {DateTime? now}) {
+  if (d == null) return '—';
+  final n = now ?? DateTime.now();
+  final day = DateTime(d.year, d.month, d.day);
+  final today = DateTime(n.year, n.month, n.day);
+  String two(int x) => x.toString().padLeft(2, '0');
+  if (day == today) return 'Today, ${two(d.hour)}:${two(d.minute)}';
+  if (day == today.subtract(const Duration(days: 1))) return 'Yesterday';
+  final short = '${d.day} ${_months[d.month - 1]}';
+  return d.year == n.year ? short : '$short ${d.year}';
+}
+
+/// "4.1 MB · 12 Mar" under a name where there is no room for columns.
+Widget _detailLine(
+  BuildContext context, {
+  required bool dir,
+  required int size,
+  required DateTime? modified,
+}) => Text(
+  [
+    dir ? 'Folder' : formatBytes(size),
+    if (modified != null) _formatDay(modified),
+  ].join(' · '),
+  style: Theme.of(context).textTheme.bodySmall,
+);
+
+/// The cells of one row for the columns shown.
+List<(String, double)> _cellsFor(
+  List<_Col> cols, {
+  required String name,
+  required bool dir,
+  required int size,
+  required DateTime? modified,
+}) => [
+  for (final col in cols)
+    (
+      switch (col) {
+        _Col.size => dir ? '—' : formatBytes(size),
+        _Col.type => _typeOf(name, dir: dir),
+        _Col.modified => _formatDay(modified),
+      },
+      col.width,
+    ),
+];
 
 /// Makes [child] draggable to the other pane, carrying the selection (or just this
 /// item if it isn't selected).
@@ -966,10 +1556,14 @@ class _RemotePaneView extends StatelessWidget {
     required this.onUpload,
     required this.onDropFiles,
     required this.onDrag,
+    this.compact = false,
   });
   final RemotePane pane;
   final String deviceName;
   final bool draggable;
+
+  /// The right tab on phones: a path bar with *Up* only.
+  final bool compact;
   final VoidCallback onNewFolder;
   final VoidCallback onUpload;
   final void Function(List<String>) onDropFiles;
@@ -990,7 +1584,8 @@ class _RemotePaneView extends StatelessWidget {
     final count = share == null
         ? '${pane.shares?.length ?? 0} shared folders'
         : '${pane.entries?.length ?? 0} items'
-              '${pane.selected.isEmpty ? '' : ' · ${pane.selected.length} selected'}';
+              // Phones show the selection in the command bar instead.
+              '${pane.selected.isEmpty || compact ? '' : ' · ${pane.selected.length} selected · ${formatBytes(pane.selectedBytes)}'}';
     return FileDropZone(
       enabled: pane.canReceive,
       onDrop: (paths, _) => onDropFiles(paths),
@@ -1004,27 +1599,30 @@ class _RemotePaneView extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _PaneHead(
-              crumbs: crumbs,
-              onBack: pane.canBack ? pane.back : null,
-              onForward: pane.canForward ? pane.forward : null,
-              onUp: share == null ? null : pane.up,
-              actions: [
-                if (share != null && share.perms.upload) ...[
-                  IconButton(
-                    key: const Key('remote-new-folder'),
-                    tooltip: 'New folder',
-                    icon: const Icon(Icons.create_new_folder_outlined),
-                    onPressed: onNewFolder,
-                  ),
-                  IconButton(
-                    tooltip: 'Upload files here',
-                    icon: const Icon(Icons.upload_outlined),
-                    onPressed: onUpload,
-                  ),
+            // Phones show the device above the list at its root (`files-root`).
+            if (!compact || share != null)
+              _PaneHead(
+                crumbs: crumbs,
+                onBack: pane.canBack ? pane.back : null,
+                onForward: pane.canForward ? pane.forward : null,
+                onUp: share == null ? null : pane.up,
+                compact: compact,
+                actions: [
+                  if (share != null && share.perms.upload) ...[
+                    IconButton(
+                      key: const Key('remote-new-folder'),
+                      tooltip: 'New folder',
+                      icon: const Icon(Icons.create_new_folder_outlined),
+                      onPressed: onNewFolder,
+                    ),
+                    IconButton(
+                      tooltip: 'Upload files here',
+                      icon: const Icon(Icons.upload_outlined),
+                      onPressed: onUpload,
+                    ),
+                  ],
                 ],
-              ],
-            ),
+              ),
             if (share != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
@@ -1050,7 +1648,6 @@ class _RemotePaneView extends StatelessWidget {
 
   Widget _body(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final c = context.ld;
     final share = pane.loc.share;
     if (pane.error != null) {
       return EmptyState(
@@ -1064,42 +1661,87 @@ class _RemotePaneView extends StatelessWidget {
       if (shares == null) {
         return const Center(child: CircularProgressIndicator());
       }
-      return ListView(
-        children: [
-          _Row(
-            key: const Key('remote-inbox'),
-            icon: Icons.move_to_inbox_outlined,
-            accent: true,
-            title: 'Inbox',
-            subtitle: Text(
-              'Files you send land in its Downloads/LocalDrop',
-              style: t.bodySmall,
-            ),
-            trailing: const StateChip('Upload only'),
-          ),
-          for (final sh in shares)
-            _Row(
-              key: Key('remote-share-${sh.name}'),
-              icon: Icons.folder_outlined,
-              accent: true,
-              title: sh.name,
-              subtitle: Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: PermChips(sh.perms),
+      // `d-remote` table: Name, Your access, Modified; a narrow pane puts the access
+      // under the name.
+      return LayoutBuilder(
+        builder: (context, box) {
+          final table = box.maxWidth >= 640;
+          // Phones: name and access only (`files-root`).
+          final narrow = compact || box.maxWidth < 400;
+          String modified(RemoteShare sh) =>
+              _formatDay(switch (pane.shareTimes[sh.id]) {
+                final ms? => DateTime.fromMillisecondsSinceEpoch(ms),
+                null => null,
+              });
+          Widget access(Widget chips) => table
+              ? SizedBox(width: 300, child: chips)
+              : const SizedBox.shrink();
+          return ListView(
+            children: [
+              if (!narrow)
+                _HeaderRow([
+                  if (table) ('Your access', 300 - 12),
+                  ('Modified', _Col.modified.width),
+                ]),
+              _Row(
+                key: const Key('remote-inbox'),
+                icon: Icons.move_to_inbox_outlined,
+                accent: true,
+                title: 'Inbox',
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Files you send land in its Downloads/LocalDrop',
+                      style: t.bodySmall,
+                    ),
+                    if (!table)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 4),
+                        child: StateChip('Upload only'),
+                      ),
+                  ],
+                ),
+                trailing: table
+                    ? access(
+                        const Align(
+                          alignment: Alignment.centerLeft,
+                          child: StateChip('Upload only'),
+                        ),
+                      )
+                    : null,
+                cells: narrow ? null : [('—', _Col.modified.width)],
               ),
-              onOpen: sh.perms.browse
-                  ? () => pane.open(RemoteLoc(sh, ''))
-                  : null,
-            ),
-          if (shares.isEmpty)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(
-                'It doesn’t share any folders with you. You can still send to its Inbox.',
-                style: t.bodySmall,
-              ),
-            ),
-        ],
+              for (final sh in shares)
+                _Row(
+                  key: Key('remote-share-${sh.name}'),
+                  icon: Icons.folder_outlined,
+                  accent: true,
+                  title: sh.name,
+                  subtitle: table
+                      ? null
+                      : Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: PermChips(sh.perms),
+                        ),
+                  trailing: table ? access(PermChips(sh.perms)) : null,
+                  cells: narrow ? null : [(modified(sh), _Col.modified.width)],
+                  onOpen: sh.perms.browse
+                      ? () => pane.open(RemoteLoc(sh, ''))
+                      : null,
+                ),
+              if (shares.isEmpty)
+                EmptyState(
+                  icon: Icons.folder_off_outlined,
+                  title: 'It doesn’t share any folders with this PC',
+                  body:
+                      'You can still send files to its Inbox. To browse its files, add a '
+                      'shared folder on it (Settings › Shared folders) for all members or '
+                      'for this PC.',
+                ),
+            ],
+          );
+        },
       );
     }
     final entries = pane.entries;
@@ -1115,8 +1757,28 @@ class _RemotePaneView extends StatelessWidget {
     }
     final selectable =
         share.perms.download || share.perms.delete != DeleteMode.deny;
+    return LayoutBuilder(
+      builder: (context, box) => _remoteList(
+        context,
+        share,
+        entries,
+        selectable,
+        _Col.fitting(box.maxWidth),
+      ),
+    );
+  }
+
+  Widget _remoteList(
+    BuildContext context,
+    RemoteShare share,
+    List<RemoteEntry> entries,
+    bool selectable,
+    List<_Col> cols,
+  ) {
+    final c = context.ld;
     return ListView(
       children: [
+        if (cols.isNotEmpty) _HeaderRow.of(cols),
         for (final e in entries)
           _draggable(
             enabled: draggable && share.perms.download,
@@ -1132,11 +1794,27 @@ class _RemotePaneView extends StatelessWidget {
               },
               accent: e.kind == EntryKind.dir,
               title: e.name,
+              subtitle: cols.isEmpty
+                  ? _detailLine(
+                      context,
+                      dir: e.kind == EntryKind.dir,
+                      size: e.size,
+                      modified: e.mtimeMs == 0
+                          ? null
+                          : DateTime.fromMillisecondsSinceEpoch(e.mtimeMs),
+                    )
+                  : null,
               selected: selectable ? pane.selected.contains(e.path) : null,
               onSelect: (on) => pane.toggle(e.path, on),
-              trailing: e.kind == EntryKind.file
-                  ? Text(formatBytes(e.size), style: t.bodySmall)
-                  : null,
+              cells: _cellsFor(
+                cols,
+                name: e.name,
+                dir: e.kind == EntryKind.dir,
+                size: e.size,
+                modified: e.mtimeMs == 0
+                    ? null
+                    : DateTime.fromMillisecondsSinceEpoch(e.mtimeMs),
+              ),
               onOpen: e.kind == EntryKind.dir
                   ? () => pane.open(RemoteLoc(share, e.path))
                   : null,
@@ -1157,10 +1835,14 @@ class _LocalPaneView extends StatelessWidget {
     required this.pane,
     required this.inbox,
     required this.onDrag,
+    this.phone = false,
   });
   final LocalPane pane;
   final String? inbox;
   final void Function(PaneDrag) onDrag;
+
+  /// The left tab on phones (`files-local`): no dragging, *This phone*, *Storage*.
+  final bool phone;
 
   @override
   Widget build(BuildContext context) {
@@ -1168,14 +1850,14 @@ class _LocalPaneView extends StatelessWidget {
     final c = context.ld;
     final dir = pane.loc.dir;
     final crumbs = [
-      'This PC',
+      phone ? 'This phone' : 'This PC',
       if (pane.loc.sharesList) 'Shared folders',
       if (dir != null) _lastName(dir),
     ];
     final count = dir == null
         ? ''
         : '${pane.entries?.length ?? 0} items'
-              '${pane.selected.isEmpty ? '' : ' · ${pane.selected.length} selected'}';
+              '${pane.selected.isEmpty || phone ? '' : ' · ${pane.selected.length} selected · ${formatBytes(pane.selectedBytes)}'}';
     return _PaneDropTarget(
       acceptFromRemote: true,
       enabled: dir != null,
@@ -1189,6 +1871,7 @@ class _LocalPaneView extends StatelessWidget {
             onBack: pane.canBack ? pane.back : null,
             onForward: pane.canForward ? pane.forward : null,
             onUp: dir == null && !pane.loc.sharesList ? null : pane.up,
+            compact: phone,
           ),
           Divider(height: 1, color: c.line),
           Expanded(child: _body(context)),
@@ -1196,7 +1879,11 @@ class _LocalPaneView extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
             child: Text(
-              dir == null ? 'This computer' : count,
+              dir == null
+                  ? phone
+                        ? 'This phone'
+                        : '${_drives().length} drives · ${_places(inbox).length} places'
+                  : count,
               style: t.bodySmall,
               overflow: TextOverflow.ellipsis,
             ),
@@ -1268,12 +1955,36 @@ class _LocalPaneView extends StatelessWidget {
             ),
             onOpen: () => pane.open(const LocalLoc.shares()),
           ),
-          _section(context, 'Drives'),
+          _section(context, phone ? 'Storage' : 'Drives'),
           for (final (name, path) in _drives())
             _Row(
               key: Key('local-drive-$path'),
               icon: Icons.storage_outlined,
               title: name,
+              subtitle: switch (pane.space[path]) {
+                (final free, final total) when total > 0 => Padding(
+                  padding: const EdgeInsets.only(top: 2, bottom: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${formatBytes(free)} free of ${formatBytes(total)}',
+                        style: t.bodySmall,
+                      ),
+                      const SizedBox(height: 4),
+                      SizedBox(
+                        width: 220,
+                        child: LinearProgressIndicator(
+                          value: 1 - free / total,
+                          minHeight: 4,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                _ => null,
+              },
               onOpen: () => pane.open(LocalLoc(path)),
             ),
           _section(context, 'Places'),
@@ -1300,30 +2011,526 @@ class _LocalPaneView extends StatelessWidget {
         body: 'Drag files here from the other device to download them.',
       );
     }
-    return ListView(
-      children: [
-        for (final e in entries)
-          _draggable(
-            enabled: true,
-            fromRemote: false,
-            path: e.path,
-            selected: pane.selected,
-            child: _Row(
-              key: Key('local-entry-${e.name}'),
-              icon: e.isDir
-                  ? Icons.folder_outlined
-                  : Icons.description_outlined,
-              accent: e.isDir,
-              title: e.name,
-              selected: pane.selected.contains(e.path),
-              onSelect: (on) => pane.toggle(e.path, on),
-              trailing: e.isDir
-                  ? null
-                  : Text(formatBytes(e.size), style: t.bodySmall),
-              onOpen: e.isDir ? () => pane.open(LocalLoc(e.path)) : null,
+    return LayoutBuilder(
+      builder: (context, box) {
+        final cols = _Col.fitting(box.maxWidth);
+        return ListView(
+          children: [
+            if (cols.isNotEmpty) _HeaderRow.of(cols),
+            for (final e in entries)
+              _draggable(
+                enabled: !phone,
+                fromRemote: false,
+                path: e.path,
+                selected: pane.selected,
+                child: _Row(
+                  key: Key('local-entry-${e.name}'),
+                  icon: e.isDir
+                      ? Icons.folder_outlined
+                      : Icons.description_outlined,
+                  accent: e.isDir,
+                  title: e.name,
+                  subtitle: cols.isEmpty
+                      ? _detailLine(
+                          context,
+                          dir: e.isDir,
+                          size: e.size,
+                          modified: e.modified,
+                        )
+                      : null,
+                  selected: pane.selected.contains(e.path),
+                  onSelect: (on) => pane.toggle(e.path, on),
+                  cells: _cellsFor(
+                    cols,
+                    name: e.name,
+                    dir: e.isDir,
+                    size: e.size,
+                    modified: e.modified,
+                  ),
+                  onOpen: e.isDir ? () => pane.open(LocalLoc(e.path)) : null,
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+// -- phone --------------------------------------------------------------------------
+
+/// Phone *Files* tab (`files-local`, `files-root`, `files-remote`, `files-offline`):
+/// this phone and one device as two tabs, the two panes of the desktop browser. The
+/// device is picked from a sheet (`devices`); its folders open in place.
+class PhoneBrowser extends StatefulWidget {
+  const PhoneBrowser({
+    super.key,
+    required this.device,
+    required this.onDevice,
+    required this.onTransfers,
+  });
+
+  /// The device on the right tab; `null` = the first one online.
+  final String? device;
+  final ValueChanged<String> onDevice;
+  final VoidCallback onTransfers;
+
+  @override
+  State<PhoneBrowser> createState() => _PhoneBrowserState();
+}
+
+class _PhoneBrowserState extends State<PhoneBrowser>
+    with _PaneActions<PhoneBrowser> {
+  late LocalPane _localPane;
+  RemotePane? _remotePane;
+  String? _remoteFor;
+  String? _inboxDir;
+  String _id = '';
+
+  /// 0: this phone (left), 1: the device (right).
+  int _tab = 1;
+  bool _started = false;
+
+  @override
+  String get _device => _id;
+  @override
+  RemotePane get _remote => _remotePane!;
+  @override
+  LocalPane get _local => _localPane;
+  @override
+  String? get _inbox => _inboxDir;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    final node = AppScope.of(context).node;
+    _localPane = LocalPane(node)..load();
+    node.inboxDir().then((d) {
+      if (mounted) setState(() => _inboxDir = d);
+    });
+  }
+
+  @override
+  void dispose() {
+    _remotePane?.dispose();
+    _localPane.dispose();
+    super.dispose();
+  }
+
+  /// The right tab's pane follows the device and whether it is online.
+  void _follow(String id, bool online) {
+    final want = online ? id : null;
+    if (_remoteFor == want) return;
+    _remotePane?.dispose();
+    _remotePane = want == null
+        ? null
+        : (RemotePane(AppScope.of(context).node, want)..load());
+    _remoteFor = want;
+  }
+
+  Future<void> _pickDevice() async {
+    final s = AppScope.of(context);
+    final t = Theme.of(context).textTheme;
+    Widget tile(BuildContext ctx, DeviceView d) => ListTile(
+      key: Key('pick-${d.name}'),
+      leading: DeviceAvatar(d),
+      title: Text(d.name),
+      subtitle: Text(
+        d.presence == Presence.offline
+            ? 'Last seen ${formatAgo(d.lastSeenUnix).toLowerCase()}'
+            : 'Online',
+        style: t.bodySmall,
+      ),
+      trailing: d.id == _id
+          ? Icon(Icons.radio_button_checked, color: ctx.ld.accent)
+          : d.queuedJobs > 0
+          ? StateChip('${d.queuedJobs} queued')
+          : null,
+      onTap: () {
+        Navigator.of(ctx).pop();
+        widget.onDevice(d.id);
+        setState(() => _tab = 1);
+      },
+    );
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: Text('Choose device', style: t.titleLarge)),
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: const Text('Close'),
+                  ),
+                ],
+              ),
+              if (s.onlineDevices.isNotEmpty) ...[
+                const SectionLabel('Online'),
+                for (final d in s.onlineDevices) tile(ctx, d),
+              ],
+              if (s.offlineDevices.isNotEmpty) ...[
+                const SectionLabel('Known · offline'),
+                for (final d in s.offlineDevices) tile(ctx, d),
+              ],
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: ctx.ld.line),
+                ),
+                child: Text(
+                  'To add a device, join the same group on it (name, password, '
+                  'fingerprint ${s.group?.fingerprint}).',
+                  style: t.bodySmall,
+                ),
+              ),
+              TextButton(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  showConnectByAddress(context);
+                },
+                child: const Text('Connect by address…'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final first =
+        s.onlineDevices.firstOrNull?.id ?? s.offlineDevices.firstOrNull?.id;
+    final id = (widget.device != null && s.devices.containsKey(widget.device))
+        ? widget.device!
+        : first;
+    if (id == null) {
+      return DevicesScreen(
+        onOpen: widget.onDevice,
+        onTransfers: widget.onTransfers,
+      );
+    }
+    final d = s.devices[id]!;
+    final online = d.presence == Presence.online;
+    _id = id;
+    _follow(id, online);
+    return ListenableBuilder(
+      listenable: Listenable.merge([_localPane, ?_remotePane]),
+      builder: (context, _) => _build(context, d, online),
+    );
+  }
+
+  Widget _build(BuildContext context, DeviceView d, bool online) {
+    final s = AppScope.of(context);
+    final t = Theme.of(context).textTheme;
+    final c = context.ld;
+    Widget tab(int i, Widget label, String sub) {
+      final on = _tab == i;
+      return Expanded(
+        child: InkWell(
+          key: Key(i == 0 ? 'tab-left' : 'tab-right'),
+          onTap: () => setState(() => _tab = i),
+          child: Container(
+            padding: const EdgeInsets.only(top: 8),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: on ? c.accent : Colors.transparent,
+                  width: 3,
+                ),
+              ),
+            ),
+            child: Column(
+              children: [
+                DefaultTextStyle.merge(
+                  style: TextStyle(
+                    fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+                    color: on ? null : c.mute,
+                  ),
+                  child: label,
+                ),
+                Text(sub, style: t.labelSmall?.copyWith(color: c.mute)),
+                const SizedBox(height: 6),
+              ],
             ),
           ),
+        ),
+      );
+    }
+
+    final header = Container(
+      color: c.surface,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 12, 4),
+            // The pill needs more room than a phone's width leaves beside the title.
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: 'LocalDrop  ',
+                        style: t.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      TextSpan(text: s.group?.name ?? '', style: t.bodySmall),
+                    ],
+                  ),
+                ),
+                DiscoveryPill(onOpen: () => openNetworksPage(context)),
+              ],
+            ),
+          ),
+          Row(
+            children: [
+              tab(0, const Text('This phone'), 'Left'),
+              tab(
+                1,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    StatusDot(d.presence),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(d.name, overflow: TextOverflow.ellipsis),
+                    ),
+                    InkResponse(
+                      key: const Key('pick-device'),
+                      onTap: _pickDevice,
+                      child: Icon(Icons.arrow_drop_down, color: c.mute),
+                    ),
+                  ],
+                ),
+                online
+                    ? 'Right · online'
+                    : 'Right · offline'
+                          '${d.queuedJobs > 0 ? ' · ${d.queuedJobs} queued' : ''}',
+              ),
+            ],
+          ),
+          Divider(height: 1, color: c.line),
+        ],
+      ),
+    );
+
+    final Widget body;
+    if (_tab == 0) {
+      body = _LocalPaneView(
+        pane: _localPane,
+        inbox: _inboxDir,
+        onDrag: (_) {},
+        phone: true,
+      );
+    } else if (!s.discoveryOn) {
+      body = ListView(
+        padding: const EdgeInsets.all(16),
+        children: const [DiscoveryOffCard(compact: true)],
+      );
+    } else if (!online) {
+      body = DeviceScreen(d.id);
+    } else {
+      final n = _remote.shares?.length;
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_remote.loc.share == null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Row(
+                children: [
+                  DeviceAvatar(d, size: 36),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(d.name, style: t.titleSmall),
+                        Text(
+                          n == null
+                              ? 'Online'
+                              : 'Online · $n shared folder${n == 1 ? '' : 's'}',
+                          style: t.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  SendButton(device: d.id, online: true),
+                ],
+              ),
+            ),
+          Expanded(
+            child: _RemotePaneView(
+              pane: _remote,
+              deviceName: d.name,
+              draggable: false,
+              compact: true,
+              onNewFolder: _newFolder,
+              onUpload: _uploadPicked,
+              onDropFiles: _send,
+              onDrag: (_) {},
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        header,
+        Expanded(child: body),
+        _commands(context, d, online),
       ],
+    );
+  }
+
+  /// `cmd_bar`: what the selection can do, else the transfer in flight.
+  Widget _commands(BuildContext context, DeviceView d, bool online) {
+    final t = Theme.of(context).textTheme;
+    final c = context.ld;
+    final left = _tab == 0;
+    final remote = online ? _remotePane : null;
+    final share = remote?.loc.share;
+    final n = left ? _localPane.selected.length : remote?.selected.length ?? 0;
+    if (n == 0) {
+      // `disc-off` has the paused bar at the bottom instead.
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        child: AppScope.of(context).discoveryOn
+            ? const TransferBar()
+            : Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: PausedBar(onView: widget.onTransfers),
+              ),
+      );
+    }
+    final bytes = left ? _localPane.selectedBytes : remote!.selectedBytes;
+    Widget cmd(String key, IconData icon, String label, VoidCallback? on) =>
+        Expanded(
+          child: InkWell(
+            key: Key(key),
+            onTap: on,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, color: on == null ? c.faint : c.accent),
+                  const SizedBox(height: 4),
+                  Text(
+                    label,
+                    style: t.labelSmall?.copyWith(
+                      color: on == null ? c.faint : null,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+    final localDir = _localPane.loc.dir;
+    return Container(
+      decoration: BoxDecoration(
+        color: c.surface,
+        border: Border(top: BorderSide(color: c.line)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '$n selected · ${formatBytes(bytes)}',
+                    style: t.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => setState(() {
+                    left
+                        ? _localPane.selected.clear()
+                        : remote!.selected.clear();
+                  }),
+                  child: const Text('Clear'),
+                ),
+              ],
+            ),
+          ),
+          Row(
+            children: left
+                ? [
+                    cmd(
+                      'copy-right',
+                      Icons.arrow_forward,
+                      'Copy → ${d.name}',
+                      online && !(remote?.canReceive ?? true)
+                          ? null
+                          : () => online
+                                ? _send(_localPane.selected.toList())
+                                : AppScope.of(context)
+                                      .send(d.id, _localPane.selected.toList())
+                                      .then((_) {
+                                        _localPane.selected.clear();
+                                        setState(() {});
+                                      }),
+                    ),
+                  ]
+                : [
+                    cmd(
+                      'copy-left',
+                      Icons.arrow_back,
+                      'Copy ← left',
+                      share != null && share.perms.download
+                          ? () => _download(
+                              remote!.selected.toList(),
+                              localDir ?? _inboxDir ?? '',
+                            )
+                          : null,
+                    ),
+                    cmd(
+                      'delete-remote',
+                      Icons.delete_outline,
+                      'Delete',
+                      share != null && share.perms.delete != DeleteMode.deny
+                          ? _delete
+                          : null,
+                    ),
+                    cmd(
+                      'rename-remote',
+                      Icons.drive_file_rename_outline,
+                      'Rename',
+                      n == 1 &&
+                              share != null &&
+                              share.perms.upload &&
+                              share.perms.delete != DeleteMode.deny
+                          ? _rename
+                          : null,
+                    ),
+                  ],
+          ),
+        ],
+      ),
     );
   }
 }

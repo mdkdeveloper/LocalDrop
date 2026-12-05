@@ -4,9 +4,9 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../node/models.dart';
 import '../theme/theme.dart';
-import 'backups_screen.dart';
 import 'dialogs.dart';
 import 'format.dart';
+import 'settings_screen.dart' show ReceiveFolderSection;
 import 'widgets.dart';
 import '../platform/android.dart' show androidIntegrations;
 import 'android_folders.dart';
@@ -51,7 +51,11 @@ class PermChips extends StatelessWidget {
 /// This device's shared folders (`folders`, `empty-folders`, `d-no-shares`): what other
 /// devices of the group may browse, download from, upload to or delete in.
 class FoldersScreen extends StatefulWidget {
-  const FoldersScreen({super.key});
+  const FoldersScreen({super.key, this.embedded = false});
+
+  /// Desktop: a tab of Settings (`d-settings`), where App defaults and Backups are
+  /// tabs of their own.
+  final bool embedded;
 
   @override
   State<FoldersScreen> createState() => _FoldersScreenState();
@@ -99,7 +103,7 @@ class _FoldersScreenState extends State<FoldersScreen> {
     final head = Padding(
       padding: EdgeInsets.fromLTRB(
         wide ? 28 : 20,
-        wide ? 24 : 12,
+        wide ? (widget.embedded ? 16 : 24) : 12,
         wide ? 28 : 20,
         8,
       ),
@@ -112,7 +116,10 @@ class _FoldersScreenState extends State<FoldersScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('Shared folders', style: t.headlineSmall),
+              Text(
+                'Shared folders',
+                style: widget.embedded ? t.titleLarge : t.headlineSmall,
+              ),
               Text(
                 'What other devices of your group can reach on this one',
                 style: t.bodySmall?.copyWith(fontSize: 13),
@@ -125,20 +132,22 @@ class _FoldersScreenState extends State<FoldersScreen> {
             icon: const Icon(Icons.create_new_folder_outlined),
             label: const Text('Add folder…'),
           ),
-          OutlinedButton(
-            onPressed: () async {
-              await openShareDefaults(context);
-              await _load();
-            },
-            child: const Text('Defaults…'),
-          ),
-          OutlinedButton(
-            onPressed: () => openBackups(context),
-            child: const Text('Backups'),
-          ),
         ],
       ),
     );
+    // Phones: the Inbox is under Folders (`p-folders`); desktop has it in General.
+    final receiving = [
+      if (!widget.embedded) ...[
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: wide ? 28 : 16),
+          child: const SectionLabel('Receiving'),
+        ),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: wide ? 28 : 16),
+          child: const ReceiveFolderSection(),
+        ),
+      ],
+    ];
     if (shares == null) {
       return Column(
         children: [
@@ -148,20 +157,24 @@ class _FoldersScreenState extends State<FoldersScreen> {
       );
     }
     if (shares.isEmpty) {
-      return Column(
-        children: [
-          head,
-          const Expanded(
-            child: EmptyState(
-              icon: Icons.folder_shared_outlined,
-              title: 'You don’t share any folders',
-              body:
-                  'Devices can’t see your files, but they can still send to your Inbox. '
-                  'Add a folder to let them browse it, download from it or upload into it.',
-            ),
-          ),
-        ],
+      const empty = EmptyState(
+        icon: Icons.folder_shared_outlined,
+        title: 'You don’t share any folders',
+        body:
+            'Devices can’t see your files, but they can still send to your Inbox. '
+            'Add a folder to let them browse it, download from it or upload into it.',
       );
+      return receiving.isEmpty
+          ? Column(
+              children: [
+                head,
+                const Expanded(child: empty),
+              ],
+            )
+          : ListView(
+              padding: const EdgeInsets.only(bottom: 24),
+              children: [head, empty, ...receiving],
+            );
     }
     final s = AppScope.of(context);
     return ListView(
@@ -209,6 +222,7 @@ class _FoldersScreenState extends State<FoldersScreen> {
             style: t.bodySmall,
           ),
         ),
+        ...receiving,
       ],
     );
   }
@@ -606,17 +620,26 @@ const _keep = Object();
 
 /// App-wide defaults the folders inherit (`d-defaults`).
 Future<void> openShareDefaults(BuildContext context) =>
-    Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => const _DefaultsPage()));
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Folder defaults')),
+          body: const ShareDefaultsView(),
+        ),
+      ),
+    );
 
-class _DefaultsPage extends StatefulWidget {
-  const _DefaultsPage();
+/// The defaults themselves: a page on phones, *Settings › App defaults* on desktop,
+/// where [leading] adds *Accepting files* above them.
+class ShareDefaultsView extends StatefulWidget {
+  const ShareDefaultsView({super.key, this.leading = const []});
+  final List<Widget> leading;
 
   @override
-  State<_DefaultsPage> createState() => _DefaultsPageState();
+  State<ShareDefaultsView> createState() => _ShareDefaultsViewState();
 }
 
-class _DefaultsPageState extends State<_DefaultsPage> {
+class _ShareDefaultsViewState extends State<ShareDefaultsView> {
   ShareDefaults? _d;
 
   @override
@@ -667,105 +690,103 @@ class _DefaultsPageState extends State<_DefaultsPage> {
     );
     Widget yesNo(String label, bool v, ValueChanged<bool> on) =>
         SwitchListTile(title: Text(label), value: v, onChanged: on);
-    return Scaffold(
-      appBar: AppBar(title: const Text('Folder defaults')),
-      body: d == null
-          ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-              children: [
-                Text(
-                  'Every shared folder uses these unless it changes them.',
-                  style: t.bodySmall,
-                ),
-                const SectionLabel('Shared folder permissions'),
-                GroupCard(
-                  children: [
-                    yesNo(
-                      'Browse',
-                      d.perms.browse,
-                      (v) => _set(copy(perms: perms(browse: v))),
-                    ),
-                    yesNo(
-                      'Download',
-                      d.perms.download,
-                      (v) => _set(copy(perms: perms(download: v))),
-                    ),
-                    yesNo(
-                      'Upload',
-                      d.perms.upload,
-                      (v) => _set(copy(perms: perms(upload: v))),
-                    ),
-                    ListTile(
-                      title: const Text('Delete by others'),
-                      trailing: DropdownButton<DeleteMode>(
-                        value: d.perms.delete,
-                        underline: const SizedBox.shrink(),
-                        items: [
-                          for (final m in DeleteMode.values)
-                            DropdownMenuItem(
-                              value: m,
-                              child: Text(deleteLabel(m)),
-                            ),
-                        ],
-                        onChanged: (v) => _set(copy(perms: perms(delete: v))),
-                      ),
-                    ),
-                    ListTile(
-                      title: const Text('Conflicts'),
-                      trailing: DropdownButton<int>(
-                        value: d.conflictsAuto?.index ?? -1,
-                        underline: const SizedBox.shrink(),
-                        items: [
-                          const DropdownMenuItem(value: -1, child: Text('Ask')),
-                          for (final m in ConflictMode.values.where(
-                            (m) => m != ConflictMode.keepBoth,
-                          ))
-                            DropdownMenuItem(
-                              value: m.index,
-                              child: Text(modeLabel(m)),
-                            ),
-                        ],
-                        onChanged: (v) => _set(
-                          copy(
-                            auto: v == null || v < 0
-                                ? null
-                                : ConflictMode.values[v],
+    return d == null
+        ? const Center(child: CircularProgressIndicator())
+        : ListView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            children: [
+              Text(
+                'Every shared folder uses these unless it changes them.',
+                style: t.bodySmall,
+              ),
+              ...widget.leading,
+              const SectionLabel('Shared folder permissions'),
+              GroupCard(
+                children: [
+                  yesNo(
+                    'Browse',
+                    d.perms.browse,
+                    (v) => _set(copy(perms: perms(browse: v))),
+                  ),
+                  yesNo(
+                    'Download',
+                    d.perms.download,
+                    (v) => _set(copy(perms: perms(download: v))),
+                  ),
+                  yesNo(
+                    'Upload',
+                    d.perms.upload,
+                    (v) => _set(copy(perms: perms(upload: v))),
+                  ),
+                  ListTile(
+                    title: const Text('Delete by others'),
+                    trailing: DropdownButton<DeleteMode>(
+                      value: d.perms.delete,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        for (final m in DeleteMode.values)
+                          DropdownMenuItem(
+                            value: m,
+                            child: Text(deleteLabel(m)),
                           ),
+                      ],
+                      onChanged: (v) => _set(copy(perms: perms(delete: v))),
+                    ),
+                  ),
+                  ListTile(
+                    title: const Text('Conflicts'),
+                    trailing: DropdownButton<int>(
+                      value: d.conflictsAuto?.index ?? -1,
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        const DropdownMenuItem(value: -1, child: Text('Ask')),
+                        for (final m in ConflictMode.values.where(
+                          (m) => m != ConflictMode.keepBoth,
+                        ))
+                          DropdownMenuItem(
+                            value: m.index,
+                            child: Text(modeLabel(m)),
+                          ),
+                      ],
+                      onChanged: (v) => _set(
+                        copy(
+                          auto: v == null || v < 0
+                              ? null
+                              : ConflictMode.values[v],
                         ),
                       ),
                     ),
-                  ],
-                ),
-                const SectionLabel('Backups'),
-                GroupCard(
-                  children: [
-                    ListTile(
-                      title: const Text('Keep backups'),
-                      trailing: DropdownButton<int>(
-                        value: _keepChoices
-                            .indexWhere((k) => k == (d.keepDays, d.keepMb))
-                            .clamp(0, 99),
-                        underline: const SizedBox.shrink(),
-                        items: [
-                          for (final (i, (days, mb)) in _keepChoices.indexed)
-                            DropdownMenuItem(
-                              value: i,
-                              child: Text(_keepLabel(days, mb)),
-                            ),
-                        ],
-                        onChanged: (v) => _set(
-                          copy(
-                            days: _keepChoices[v ?? 0].$1,
-                            mb: _keepChoices[v ?? 0].$2,
+                  ),
+                ],
+              ),
+              const SectionLabel('Backups'),
+              GroupCard(
+                children: [
+                  ListTile(
+                    title: const Text('Keep backups'),
+                    trailing: DropdownButton<int>(
+                      value: _keepChoices
+                          .indexWhere((k) => k == (d.keepDays, d.keepMb))
+                          .clamp(0, 99),
+                      underline: const SizedBox.shrink(),
+                      items: [
+                        for (final (i, (days, mb)) in _keepChoices.indexed)
+                          DropdownMenuItem(
+                            value: i,
+                            child: Text(_keepLabel(days, mb)),
                           ),
+                      ],
+                      onChanged: (v) => _set(
+                        copy(
+                          days: _keepChoices[v ?? 0].$1,
+                          mb: _keepChoices[v ?? 0].$2,
                         ),
                       ),
                     ),
-                  ],
-                ),
-              ],
-            ),
-    );
+                  ),
+                ],
+              ),
+            ],
+          );
   }
 }

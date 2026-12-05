@@ -21,7 +21,10 @@ String _when(int unix) {
 /// newest first. Restore a set or single files (the current versions go to the Trash),
 /// delete a set, or clear all. Local only: other devices can't see them.
 class BackupsScreen extends StatefulWidget {
-  const BackupsScreen({super.key});
+  const BackupsScreen({super.key, this.embedded = false});
+
+  /// Desktop: a tab of Settings (`d-backups`) instead of its own page.
+  final bool embedded;
 
   @override
   State<BackupsScreen> createState() => _BackupsScreenState();
@@ -87,72 +90,88 @@ class _BackupsScreenState extends State<BackupsScreen> {
         if (_share == null || b.shareId == _share) b,
     ];
     final total = shown.fold<int>(0, (a, b) => a + b.bytes);
-    return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Backups'),
-            Text(
-              '${shown.length} set${shown.length == 1 ? '' : 's'} · ${formatBytes(total)} · on this device only',
-              style: t.bodySmall,
-            ),
-          ],
+    final title = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          widget.embedded ? 'Backups of replaced files' : 'Backups',
+          style: widget.embedded ? t.titleLarge : null,
         ),
-        actions: [
-          if (shown.any((b) => !b.trash))
-            TextButton(
-              onPressed: _clear,
-              child: const Text('Clear all backups'),
-            ),
-          const SizedBox(width: 8),
-        ],
-      ),
-      body: all == null
-          ? const Center(child: CircularProgressIndicator())
-          : all.isEmpty
-          ? const EmptyState(
-              icon: Icons.history,
-              title: 'No backups',
-              body:
-                  'When an upload replaces files with “Replace, keep a backup”, the old '
-                  'versions are kept here until you clear them.',
-            )
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-              children: [
-                if (shares.length > 1)
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      ChoiceChip(
-                        label: const Text('All'),
-                        selected: _share == null,
-                        onSelected: (_) => setState(() => _share = null),
-                      ),
-                      for (final MapEntry(key: id, value: name)
-                          in shares.entries)
-                        ChoiceChip(
-                          label: Text(name),
-                          selected: _share == id,
-                          onSelected: (_) => setState(() => _share = id),
-                        ),
-                    ],
-                  ),
-                const SizedBox(height: 8),
-                GroupCard(
+        Text(
+          '${shown.length} set${shown.length == 1 ? '' : 's'} · ${formatBytes(total)} · on this device only',
+          style: t.bodySmall,
+        ),
+      ],
+    );
+    final actions = [
+      if (shown.any((b) => !b.trash))
+        TextButton(onPressed: _clear, child: const Text('Clear all backups')),
+      const SizedBox(width: 8),
+    ];
+    final Widget body = all == null
+        ? const Center(child: CircularProgressIndicator())
+        : all.isEmpty
+        ? const EmptyState(
+            icon: Icons.history,
+            title: 'No backups',
+            body:
+                'When an upload replaces files with “Replace, keep a backup”, the old '
+                'versions are kept here until you clear them.',
+          )
+        : ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+            children: [
+              if (shares.length > 1)
+                Wrap(
+                  spacing: 8,
                   children: [
-                    for (final b in shown) _SetTile(b, onChanged: _load),
+                    ChoiceChip(
+                      label: const Text('All'),
+                      selected: _share == null,
+                      onSelected: (_) => setState(() => _share = null),
+                    ),
+                    for (final MapEntry(key: id, value: name) in shares.entries)
+                      ChoiceChip(
+                        label: Text(name),
+                        selected: _share == id,
+                        onSelected: (_) => setState(() => _share = id),
+                      ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  'Restoring puts the old version back; the current file goes to the Trash. '
-                  'Stored in <folder>/.localdrop/backups.',
-                  style: t.bodySmall,
-                ),
+              const SizedBox(height: 8),
+              GroupCard(
+                children: [
+                  for (final b in shown) _SetTile(b, onChanged: _load),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Restoring puts the old version back; the current file goes to the Trash. '
+                'Stored in <folder>/.localdrop/backups.',
+                style: t.bodySmall,
+              ),
+            ],
+          );
+    if (widget.embedded) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: Row(
+              children: [
+                Expanded(child: title),
+                ...actions,
               ],
             ),
+          ),
+          Expanded(child: body),
+        ],
+      );
+    }
+    return Scaffold(
+      appBar: AppBar(title: title, actions: actions),
+      body: body,
     );
   }
 }

@@ -141,6 +141,12 @@ class RustNode implements NodeClient {
   Future<String> inboxDir() async => _sync(() => _n.inboxDir());
 
   @override
+  Future<(int, int)?> diskSpace(String path) async {
+    final v = rs.diskSpace(path: path);
+    return v == null || v.length < 2 ? null : (v[0].toInt(), v[1].toInt());
+  }
+
+  @override
   Future<void> setInboxDir(String dir) async =>
       _sync(() => _n.setInboxDir(dir: dir));
 
@@ -568,6 +574,44 @@ class RustNode implements NodeClient {
   @override
   Future<void> makeDir(String device, String share, String path) =>
       _guard(() => _n.makeDir(device: device, share: share, path: path));
+
+  @override
+  Future<void> renameRemote(
+    String device,
+    String share,
+    String path,
+    String newName,
+  ) => _guard(
+    () => _n.renameRemote(
+      device: device,
+      share: share,
+      path: path,
+      newName: newName,
+    ),
+  );
+
+  @override
+  Future<Map<String, RemoteEntry?>> statRemote(
+    String device,
+    String share,
+    List<String> paths,
+  ) => _guard(() async {
+    final v = await _n.statRemote(device: device, share: share, paths: paths);
+    return {
+      for (final s in v)
+        s.path: switch (s.entry) {
+          final e? => _entry(
+            e.name,
+            e.kind,
+            e.size,
+            e.mtimeUnixMs.toInt(),
+            shareId: share,
+            path: s.path,
+          ),
+          null => null,
+        },
+    };
+  });
 
   @override
   Future<String> sendToShare(

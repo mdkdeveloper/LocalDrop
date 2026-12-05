@@ -239,6 +239,11 @@ mod tests {
                 share_id,
                 path: "new".into(),
             },
+            Request::Rename {
+                share_id,
+                path: "a/b.txt".into(),
+                new_name: "c.txt".into(),
+            },
         ]);
         let entry = DirEntry {
             name: "a".into(),

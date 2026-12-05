@@ -15,11 +15,11 @@ import 'widgets.dart';
 import '../platform/android.dart' show androidIntegrations;
 import 'android_folders.dart';
 
-/// Settings tabs. *General* holds receiving, accepting, startup and notifications
-/// (`d-general`, `d-defaults`); folder defaults and backups open from there.
-enum SettingsTab { general, devices, networks }
+/// Desktop tabs, in the wireframes' order (`SETTINGS_TABS`).
+enum SettingsTab { general, folders, defaults, devices, networks, backups }
 
-/// Settings (wireframes `settings`, `d-settings`): a list on phones, tabs on desktop.
+/// Settings (wireframes `settings`, `d-general`, `d-settings`, `d-defaults`, `d-devices`,
+/// `d-networks`, `d-backups`): a list on phones, tabs on desktop.
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key, this.tab = SettingsTab.general, this.onTab});
 
@@ -32,56 +32,86 @@ class SettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final wide = isWide(context);
     final c = context.ld;
+    final t = Theme.of(context).textTheme;
     if (!wide) return _PhoneList();
-    return Row(
+    Widget tabItem(SettingsTab x) {
+      final on = x == tab;
+      return InkWell(
+        key: Key('tab-${x.name}'),
+        onTap: on ? null : () => onTab?.call(x),
+        borderRadius: BorderRadius.circular(6),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(2, 8, 2, 8),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: on ? c.accent : Colors.transparent,
+                width: 2,
+              ),
+            ),
+          ),
+          child: Text(
+            _title(x),
+            style: t.bodyMedium?.copyWith(
+              fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+              color: on ? null : c.mute,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(28, 24, 28, 12),
+          child: Text('Settings', style: t.headlineSmall),
+        ),
         Container(
-          width: 220,
+          padding: const EdgeInsets.symmetric(horizontal: 28),
           decoration: BoxDecoration(
-            border: Border(right: BorderSide(color: c.line)),
+            border: Border(bottom: BorderSide(color: c.line)),
           ),
-          padding: const EdgeInsets.fromLTRB(12, 16, 12, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final t in SettingsTab.values)
-                ListTile(
-                  key: Key('tab-${t.name}'),
-                  selected: t == tab,
-                  selectedTileColor: c.surface2,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  leading: Icon(_icon(t)),
-                  title: Text(_title(t)),
-                  onTap: () => onTab?.call(t),
-                ),
-            ],
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final x in SettingsTab.values) ...[
+                  tabItem(x),
+                  const SizedBox(width: 24),
+                ],
+              ],
+            ),
           ),
         ),
         Expanded(
-          child: switch (tab) {
-            SettingsTab.general => const _GeneralTab(),
-            SettingsTab.devices => const KnownDevicesList(),
-            SettingsTab.networks => const NetworksScreen(),
-          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: switch (tab) {
+              SettingsTab.general => const _GeneralTab(),
+              SettingsTab.folders => const FoldersScreen(embedded: true),
+              SettingsTab.defaults => const ShareDefaultsView(
+                leading: [SectionLabel('Accepting files'), AcceptDefaultCard()],
+              ),
+              SettingsTab.devices => const KnownDevicesList(),
+              SettingsTab.networks => const NetworksScreen(),
+              SettingsTab.backups => const BackupsScreen(embedded: true),
+            },
+          ),
         ),
       ],
     );
   }
 }
 
-IconData _icon(SettingsTab t) => switch (t) {
-  SettingsTab.general => Icons.tune,
-  SettingsTab.devices => Icons.devices_outlined,
-  SettingsTab.networks => Icons.wifi,
-};
-
 String _title(SettingsTab t) => switch (t) {
   SettingsTab.general => 'General',
+  SettingsTab.folders => 'Shared folders',
+  SettingsTab.defaults => 'App defaults',
   SettingsTab.devices => 'Devices',
   SettingsTab.networks => 'Networks',
+  SettingsTab.backups => 'Backups',
 };
 
 class _PhoneList extends StatelessWidget {
@@ -104,11 +134,12 @@ class _PhoneList extends StatelessWidget {
       trailing: Icon(Icons.chevron_right, color: c.faint),
       onTap: onTap,
     );
+    // `p-settings`: General, App defaults, More.
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       children: [
         Text('Settings', style: t.headlineSmall),
-        const SizedBox(height: 8),
+        const SectionLabel('General'),
         GroupCard(
           children: [
             tile(
@@ -120,13 +151,6 @@ class _PhoneList extends StatelessWidget {
                   .push(MaterialPageRoute(builder: (_) => const GroupPage())),
             ),
             tile(
-              'settings-devices',
-              Icons.devices_outlined,
-              'Known devices',
-              '${s.devices.length} in group ${s.group?.name}',
-              () => openKnownDevicesPage(context),
-            ),
-            tile(
               'settings-networks',
               Icons.wifi,
               'Networks',
@@ -135,25 +159,6 @@ class _PhoneList extends StatelessWidget {
                   : 'Searching on ${s.searchingLabel}',
               () => openNetworksPage(context),
             ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        const ReceiveFolderSection(),
-        const SizedBox(height: 12),
-        GroupCard(
-          children: [
-            tile(
-              'settings-backups',
-              Icons.history,
-              'Backups',
-              'Old versions of replaced files',
-              () => openBackups(context),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        GroupCard(
-          children: [
             tile(
               'settings-app',
               Icons.notifications_none,
@@ -163,9 +168,55 @@ class _PhoneList extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 4),
-        const SectionLabel('Accepting files'),
+        const SectionLabel('App defaults'),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text('Used by every shared folder', style: t.bodySmall),
+        ),
         const AcceptDefaultCard(),
+        const SizedBox(height: 12),
+        GroupCard(
+          children: [
+            tile(
+              'settings-defaults',
+              Icons.tune,
+              'Shared folder defaults',
+              'Permissions, delete by others, conflicts, backups',
+              () => openShareDefaults(context),
+            ),
+          ],
+        ),
+        const SectionLabel('More'),
+        GroupCard(
+          children: [
+            tile(
+              'settings-folders',
+              Icons.folder_shared_outlined,
+              'Shared folders',
+              'What your group can see on this phone',
+              () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      Scaffold(appBar: AppBar(), body: const FoldersScreen()),
+                ),
+              ),
+            ),
+            tile(
+              'settings-devices',
+              Icons.devices_outlined,
+              'Known devices',
+              '${s.devices.length} devices · remove or rename',
+              () => openKnownDevicesPage(context),
+            ),
+            tile(
+              'settings-backups',
+              Icons.history,
+              'Backups',
+              'Old versions of replaced files',
+              () => openBackups(context),
+            ),
+          ],
+        ),
       ],
     );
   }
@@ -246,37 +297,12 @@ class _GeneralTab extends StatelessWidget {
         children: [
           ...pair(group, device),
           ...pair(
-            [
-              const SectionLabel('Receiving'),
-              const ReceiveFolderSection(),
-              const SectionLabel('Accepting files'),
-              const AcceptDefaultCard(),
-            ],
+            [const SectionLabel('Receiving'), const ReceiveFolderSection()],
             [
               const SectionLabel('Startup'),
               const StartupSection(),
               const SectionLabel('Notifications'),
               const NotificationsSection(),
-            ],
-          ),
-          const SectionLabel('Shared folders'),
-          GroupCard(
-            children: [
-              ListTile(
-                key: const Key('settings-backups'),
-                leading: const Icon(Icons.history),
-                title: const Text('Backups'),
-                subtitle: const Text('Old versions of replaced files'),
-                onTap: () => openBackups(context),
-              ),
-              ListTile(
-                leading: const Icon(Icons.tune),
-                title: const Text('Folder defaults'),
-                subtitle: const Text(
-                  'Permissions, conflicts and backups new folders use',
-                ),
-                onTap: () => openShareDefaults(context),
-              ),
             ],
           ),
         ],

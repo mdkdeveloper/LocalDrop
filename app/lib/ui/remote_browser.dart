@@ -461,13 +461,11 @@ class _RemoteFolderScreenState extends State<RemoteFolderScreen> {
   }
 }
 
-/// Name search in another device's shares (`search`, `d-search`).
+/// Name search in another device's shares on phones (`search`); desktop searches in
+/// place (`d-search`, `DeviceBrowser`).
 class RemoteSearchScreen extends StatefulWidget {
-  const RemoteSearchScreen({super.key, required this.device, this.onOpen});
+  const RemoteSearchScreen({super.key, required this.device});
   final String device;
-
-  /// Opens a hit's folder; without it the folder opens as a new page (phone).
-  final void Function(RemoteShare share, String folder)? onOpen;
 
   @override
   State<RemoteSearchScreen> createState() => _RemoteSearchScreenState();
@@ -558,12 +556,6 @@ class _RemoteSearchScreenState extends State<RemoteSearchScreen> {
                           final folder = h.kind == EntryKind.dir
                               ? h.path
                               : (cut < 0 ? '' : h.path.substring(0, cut));
-                          final open = widget.onOpen;
-                          if (open != null) {
-                            Navigator.of(context).pop();
-                            open(share, folder);
-                            return;
-                          }
                           Navigator.of(context).push(
                             MaterialPageRoute(
                               builder: (_) => RemoteFolderScreen(

@@ -95,7 +95,9 @@ class _JoinScreenState extends State<JoinScreen> {
             child: wide
                 ? Card(
                     child: IntrinsicHeight(
+                      // One dialog-sized card (`d-join`), not the window's width.
                       child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           SizedBox(width: 400, child: _info(context)),

@@ -94,8 +94,14 @@ void main() {
 
     await tester.tap(find.text('Files'));
     await tester.pumpAndSettle();
-    expect(find.text('Devices'), findsOneWidget);
+    expect(find.text('This phone'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('pick-device')));
+    await tester.pumpAndSettle();
+    expect(find.text('Choose device'), findsOneWidget);
     expect(find.text('Known · offline'.toUpperCase()), findsOneWidget);
+    await tester.tap(find.byKey(const Key('pick-Pixel 8')));
+    await tester.pumpAndSettle();
+    expect(find.text('Right · offline'), findsOneWidget);
   });
 
   testWidgets('desktop: send files to a device and see them in the queue', (

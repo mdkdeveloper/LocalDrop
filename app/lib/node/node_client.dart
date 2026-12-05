@@ -43,6 +43,10 @@ abstract class NodeClient {
   /// Where received files land.
   Future<String> inboxDir();
 
+  /// Free and total bytes of the volume [path] is on (`d-split` drive rows); `null`
+  /// if they can't be read.
+  Future<(int, int)?> diskSpace(String path);
+
   Future<void> setInboxDir(String dir);
 
   /// Where files from senders' offline queues land; `null` = like the inbox.
@@ -180,6 +184,21 @@ abstract class NodeClient {
   );
 
   Future<void> makeDir(String device, String share, String path);
+
+  /// Renames a file or folder in its folder (needs *Upload* and *Delete* there).
+  Future<void> renameRemote(
+    String device,
+    String share,
+    String path,
+    String newName,
+  );
+
+  /// Metadata of some paths of a share (`''` = its root); `null` where there is none.
+  Future<Map<String, RemoteEntry?>> statRemote(
+    String device,
+    String share,
+    List<String> paths,
+  );
 
   /// Uploads files and folders into [path] of a device's share.
   Future<String> sendToShare(
