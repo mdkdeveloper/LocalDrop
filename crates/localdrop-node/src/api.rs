@@ -45,6 +45,12 @@ pub struct DeviceView {
     pub accept_override: Option<AcceptPolicy>,
     /// Jobs waiting in the outgoing queue to this device.
     pub queued_jobs: u32,
+    /// Platform it last announced (`windows`, `linux:ubuntu`, `ios`, …); empty =
+    /// unknown. Picks the logo in the device icon.
+    pub platform: String,
+    /// Form factor it last announced (`phone`, `tablet`, `laptop`, `desktop`); empty =
+    /// unknown. Picks the device shape in the icon.
+    pub form_factor: String,
 }
 
 /// A job row in the queue UI.

@@ -29,6 +29,18 @@ void setFileKey({required List<int> key}) =>
 void setWifiName({String? name}) =>
     RustLib.instance.api.crateApiNodeSetWifiName(name: name);
 
+/// This device's platform as other devices see it (`windows`, `linux:ubuntu`, …).
+String localPlatform() => RustLib.instance.api.crateApiNodeLocalPlatform();
+
+/// This device's form factor as other devices see it (`laptop`, `phone`, …; empty =
+/// unknown).
+String localFormFactor() => RustLib.instance.api.crateApiNodeLocalFormFactor();
+
+/// The form factor this device reports to others: `phone` or `tablet` (the app tells
+/// them apart by the screen), `laptop` or `desktop`; `None` = the core's own guess.
+void setFormFactor({String? form}) =>
+    RustLib.instance.api.crateApiNodeSetFormFactor(form: form);
+
 /// Whether this device has joined a group in `home`.
 bool isJoined({required String home}) =>
     RustLib.instance.api.crateApiNodeIsJoined(home: home);
@@ -524,6 +536,12 @@ class DeviceDto {
   final AcceptPolicyDto? acceptOverride;
   final int queuedJobs;
 
+  /// `windows`, `macos`, `linux`, `linux:<distro>`, `android`, `ios`; empty = unknown.
+  final String platform;
+
+  /// `phone`, `tablet`, `laptop`, `desktop`; empty = unknown.
+  final String formFactor;
+
   const DeviceDto({
     required this.id,
     required this.name,
@@ -531,6 +549,8 @@ class DeviceDto {
     required this.lastSeenUnix,
     this.acceptOverride,
     required this.queuedJobs,
+    required this.platform,
+    required this.formFactor,
   });
 
   @override
@@ -540,7 +560,9 @@ class DeviceDto {
       presence.hashCode ^
       lastSeenUnix.hashCode ^
       acceptOverride.hashCode ^
-      queuedJobs.hashCode;
+      queuedJobs.hashCode ^
+      platform.hashCode ^
+      formFactor.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -552,7 +574,9 @@ class DeviceDto {
           presence == other.presence &&
           lastSeenUnix == other.lastSeenUnix &&
           acceptOverride == other.acceptOverride &&
-          queuedJobs == other.queuedJobs;
+          queuedJobs == other.queuedJobs &&
+          platform == other.platform &&
+          formFactor == other.formFactor;
 }
 
 /// A device's own receive folders; `None` = like the app setting.
@@ -664,6 +688,10 @@ class EventDto {
   /// SourceChanged: the changed files.
   final List<ChangedFileDto> changed;
 
+  /// PeerOnline: its platform and form factor (see `DeviceDto`).
+  final String platform;
+  final String formFactor;
+
   const EventDto({
     required this.kind,
     required this.on_,
@@ -680,6 +708,8 @@ class EventDto {
     required this.modes,
     required this.paths,
     required this.changed,
+    required this.platform,
+    required this.formFactor,
   });
 
   @override
@@ -698,7 +728,9 @@ class EventDto {
       destination.hashCode ^
       modes.hashCode ^
       paths.hashCode ^
-      changed.hashCode;
+      changed.hashCode ^
+      platform.hashCode ^
+      formFactor.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -719,7 +751,9 @@ class EventDto {
           destination == other.destination &&
           modes == other.modes &&
           paths == other.paths &&
-          changed == other.changed;
+          changed == other.changed &&
+          platform == other.platform &&
+          formFactor == other.formFactor;
 }
 
 enum EventKind {

@@ -38,6 +38,34 @@ fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T> {
     postcard::from_bytes(b).map_err(db_err)
 }
 
+/// A [`KnownDevice`] as written before `platform` and `form_factor` were added.
+#[derive(serde::Deserialize)]
+struct KnownDeviceV1 {
+    id: DeviceId,
+    public_key: localdrop_core::PublicKey,
+    name: String,
+    last_seen_unix: u64,
+    accept_override: Option<localdrop_core::AcceptPolicy>,
+}
+
+/// Reads a device record of any version.
+fn decode_device(b: &[u8]) -> Result<KnownDevice> {
+    decode(b).or_else(|e| {
+        let Ok(d) = decode::<KnownDeviceV1>(b) else {
+            return Err(e);
+        };
+        Ok(KnownDevice {
+            id: d.id,
+            public_key: d.public_key,
+            name: d.name,
+            last_seen_unix: d.last_seen_unix,
+            accept_override: d.accept_override,
+            platform: String::new(),
+            form_factor: String::new(),
+        })
+    })
+}
+
 /// [`KnownDevices`] + [`Jobs`] + [`ReceiverStates`] in a `redb` database file.
 pub struct RedbStore {
     db: Database,
@@ -70,6 +98,15 @@ impl RedbStore {
         table: TableDefinition<&[u8], &[u8]>,
         key: &[u8],
     ) -> Result<Option<T>> {
+        self.get_with(table, key, decode)
+    }
+
+    fn get_with<T>(
+        &self,
+        table: TableDefinition<&[u8], &[u8]>,
+        key: &[u8],
+        decode: fn(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
         let tx = self.db.begin_read().map_err(db_err)?;
         let t = tx.open_table(table).map_err(db_err)?;
         t.get(key)
@@ -79,6 +116,14 @@ impl RedbStore {
     }
 
     fn all<T: DeserializeOwned>(&self, table: TableDefinition<&[u8], &[u8]>) -> Result<Vec<T>> {
+        self.all_with(table, decode)
+    }
+
+    fn all_with<T>(
+        &self,
+        table: TableDefinition<&[u8], &[u8]>,
+        decode: fn(&[u8]) -> Result<T>,
+    ) -> Result<Vec<T>> {
         let tx = self.db.begin_read().map_err(db_err)?;
         let t = tx.open_table(table).map_err(db_err)?;
         let mut out = Vec::new();
@@ -161,11 +206,11 @@ impl KnownDevices for RedbStore {
     }
 
     fn device(&self, id: &DeviceId) -> Result<Option<KnownDevice>> {
-        self.get(DEVICES, &id.0)
+        self.get_with(DEVICES, &id.0, decode_device)
     }
 
     fn devices(&self) -> Result<Vec<KnownDevice>> {
-        self.all(DEVICES)
+        self.all_with(DEVICES, decode_device)
     }
 
     fn remove_device(&self, id: &DeviceId) -> Result<()> {
@@ -324,7 +369,37 @@ mod tests {
             name: "dev".into(),
             last_seen_unix: 1,
             accept_override: None,
+            platform: "windows".into(),
+            form_factor: "laptop".into(),
         }
+    }
+
+    #[test]
+    fn reads_devices_written_before_platform() {
+        #[derive(serde::Serialize)]
+        struct Old {
+            id: DeviceId,
+            public_key: PublicKey,
+            name: String,
+            last_seen_unix: u64,
+            accept_override: Option<localdrop_core::AcceptPolicy>,
+        }
+        let d = device(DeviceIdentity::generate().public_key());
+        let old = encode(&Old {
+            id: d.id,
+            public_key: d.public_key,
+            name: d.name.clone(),
+            last_seen_unix: d.last_seen_unix,
+            accept_override: None,
+        })
+        .unwrap();
+        let read = decode_device(&old).unwrap();
+        assert_eq!(read.name, d.name);
+        assert_eq!(
+            (read.platform.as_str(), read.form_factor.as_str()),
+            ("", "")
+        );
+        assert_eq!(decode_device(&encode(&d).unwrap()).unwrap(), d);
     }
 
     fn job(peer: DeviceId, direction: Direction, files: u32) -> Job {

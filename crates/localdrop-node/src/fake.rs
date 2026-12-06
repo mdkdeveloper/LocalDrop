@@ -121,6 +121,8 @@ pub fn demo() -> Script {
             NodeEvent::PeerOnline {
                 device: LAPTOP,
                 name: "Work laptop".into(),
+                platform: "macos".into(),
+                form_factor: "laptop".into(),
             },
         )
         .then(
@@ -128,6 +130,8 @@ pub fn demo() -> Script {
             NodeEvent::PeerOnline {
                 device: PHONE,
                 name: "Pixel 8".into(),
+                platform: "android".into(),
+                form_factor: "phone".into(),
             },
         )
         .then(

@@ -324,18 +324,35 @@ impl Shared {
             }
         };
         self.dialing.lock().expect("poisoned").remove(&id);
+        // A peer that didn't say keeps what an earlier connection told.
+        let or_known = |theirs: &str, known: Option<&str>| {
+            if theirs.is_empty() {
+                known.unwrap_or_default().to_owned()
+            } else {
+                theirs.to_owned()
+            }
+        };
+        let platform = or_known(&peer.platform, known.as_ref().map(|d| d.platform.as_str()));
+        let form_factor = or_known(
+            &peer.form_factor,
+            known.as_ref().map(|d| d.form_factor.as_str()),
+        );
         let _ = self.store.upsert_device(KnownDevice {
             id,
             public_key: peer.public_key,
             name: peer.name.clone(),
             last_seen_unix: now_unix(),
             accept_override: known.and_then(|d| d.accept_override),
+            platform: platform.clone(),
+            form_factor: form_factor.clone(),
         });
         if !replaced {
             tracing::info!(device = %id, name = %peer.name, addr = %peer.addr, "peer online");
             self.emit(NodeEvent::PeerOnline {
                 device: id,
                 name: peer.name,
+                platform,
+                form_factor,
             });
         }
 
@@ -508,11 +525,13 @@ pub(crate) mod tests {
             e,
             NodeEvent::PeerOnline {
                 device: b.device_id,
-                name: "Desk PC".into()
+                name: "Desk PC".into(),
+                platform: localdrop_protocol::local_platform(),
+                form_factor: localdrop_protocol::local_form_factor(),
             }
         );
         next(&mut eb, |e| {
-            matches!(e, NodeEvent::PeerOnline { device, name } if *device == a.device_id && name == "Laptop")
+            matches!(e, NodeEvent::PeerOnline { device, name, .. } if *device == a.device_id && name == "Laptop")
         })
         .await;
         a.session(&b.device_id).unwrap().ping().await.unwrap();

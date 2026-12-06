@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../node/models.dart';
 import '../theme/theme.dart';
+import 'device_icon.dart';
 import 'dialogs.dart';
 import 'format.dart';
 import 'job_details.dart';
@@ -38,7 +39,8 @@ class DeviceAvatar extends StatelessWidget {
   final DeviceView device;
   final double size;
 
-  IconData get _icon {
+  /// For a device that didn't say what it is (older versions): a guess by its name.
+  IconData get _fallback {
     final n = device.name.toLowerCase();
     if (n.contains('pixel') || n.contains('phone') || n.contains('iphone')) {
       return Icons.smartphone_outlined;
@@ -67,9 +69,16 @@ class DeviceAvatar extends StatelessWidget {
               color: c.surface2,
               borderRadius: BorderRadius.circular(size / 3.5),
             ),
-            child: Icon(
-              _icon,
-              size: size * 0.56,
+            alignment: Alignment.center,
+            child: DeviceIcon(
+              platform: device.platform,
+              formFactor: device.formFactor,
+              fallback: _fallback,
+              size:
+                  DeviceIcon.shapeFor(device.formFactor, device.platform) ==
+                      null
+                  ? size * 0.56
+                  : size * 0.62,
               color: device.presence == Presence.offline ? c.faint : c.mute,
             ),
           ),

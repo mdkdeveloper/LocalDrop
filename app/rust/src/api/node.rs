@@ -45,6 +45,10 @@ pub fn init_app() {
     #[cfg(target_os = "android")]
     let fmt = fmt.with_ansi(false).without_time().with_writer(|| Logcat);
     let _ = fmt.try_init();
+    // Laptop or desktop, where the core can't find out by itself.
+    if let Some(battery) = crate::power::has_battery() {
+        localdrop_node::set_form_factor(Some(if battery { "laptop" } else { "desktop" }.into()));
+    }
 }
 
 /// Lines of the node's log to logcat (`adb logcat -s localdrop`), through the logger
@@ -193,6 +197,10 @@ pub struct DeviceDto {
     pub last_seen_unix: u64,
     pub accept_override: Option<AcceptPolicyDto>,
     pub queued_jobs: u32,
+    /// `windows`, `macos`, `linux`, `linux:<distro>`, `android`, `ios`; empty = unknown.
+    pub platform: String,
+    /// `phone`, `tablet`, `laptop`, `desktop`; empty = unknown.
+    pub form_factor: String,
 }
 
 pub enum DirectionDto {
@@ -701,6 +709,9 @@ pub struct EventDto {
     pub paths: Vec<String>,
     /// SourceChanged: the changed files.
     pub changed: Vec<ChangedFileDto>,
+    /// PeerOnline: its platform and form factor (see `DeviceDto`).
+    pub platform: String,
+    pub form_factor: String,
 }
 
 impl EventDto {
@@ -721,6 +732,8 @@ impl EventDto {
             modes: Vec::new(),
             paths: Vec::new(),
             changed: Vec::new(),
+            platform: String::new(),
+            form_factor: String::new(),
         }
     }
 }
@@ -745,9 +758,16 @@ fn event(e: NodeEvent) -> EventDto {
             id: device.to_string(),
             ..EventDto::new(K::PeerFound)
         },
-        NodeEvent::PeerOnline { device, name } => EventDto {
+        NodeEvent::PeerOnline {
+            device,
+            name,
+            platform,
+            form_factor,
+        } => EventDto {
             id: device.to_string(),
             text: name,
+            platform,
+            form_factor,
             ..EventDto::new(K::PeerOnline)
         },
         NodeEvent::PeerOffline { device } => EventDto {
@@ -908,6 +928,26 @@ pub fn set_file_key(key: Vec<u8>) -> Result<(), String> {
 #[frb(sync)]
 pub fn set_wifi_name(name: Option<String>) {
     localdrop_node::set_wifi_name(name);
+}
+
+/// This device's platform as other devices see it (`windows`, `linux:ubuntu`, …).
+#[frb(sync)]
+pub fn local_platform() -> String {
+    localdrop_node::local_platform()
+}
+
+/// This device's form factor as other devices see it (`laptop`, `phone`, …; empty =
+/// unknown).
+#[frb(sync)]
+pub fn local_form_factor() -> String {
+    localdrop_node::local_form_factor()
+}
+
+/// The form factor this device reports to others: `phone` or `tablet` (the app tells
+/// them apart by the screen), `laptop` or `desktop`; `None` = the core's own guess.
+#[frb(sync)]
+pub fn set_form_factor(form: Option<String>) {
+    localdrop_node::set_form_factor(form);
 }
 
 /// The state folder with the keys in the system's secure storage, or (Android) in files
@@ -1133,6 +1173,8 @@ impl LdNode {
                     localdrop_core::AcceptPolicy::Ask => AcceptPolicyDto::Ask,
                 }),
                 queued_jobs: d.queued_jobs,
+                platform: d.platform,
+                form_factor: d.form_factor,
             })
             .collect())
     }

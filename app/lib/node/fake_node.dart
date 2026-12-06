@@ -122,6 +122,8 @@ class FakeNode implements NodeClient {
     visible: _me.visible,
     fixedPort: _me.fixedPort,
     port: _me.fixedPort == 0 ? 52814 : _me.fixedPort,
+    platform: 'windows',
+    formFactor: 'desktop',
   );
 
   @override
@@ -203,17 +205,23 @@ class FakeNode implements NodeClient {
       id: FakeIds.laptop,
       name: 'Work laptop',
       lastSeenUnix: _created,
+      platform: 'macos',
+      formFactor: 'laptop',
     ),
     FakeIds.phone: const DeviceView(
       id: FakeIds.phone,
       name: 'Pixel 8',
       lastSeenUnix: _created,
       acceptOverride: AcceptPolicy.ask,
+      platform: 'android',
+      formFactor: 'phone',
     ),
     FakeIds.desktop: const DeviceView(
       id: FakeIds.desktop,
       name: 'Living room PC',
       lastSeenUnix: _created - 7200,
+      platform: 'linux:steamos',
+      formFactor: 'desktop',
     ),
   };
 
@@ -234,8 +242,8 @@ class FakeNode implements NodeClient {
     _script([
       (0, const DiscoveryChanged(true, 1)),
       (800, const PeerFound(FakeIds.laptop)),
-      (300, const PeerOnline(FakeIds.laptop, 'Work laptop')),
-      (600, const PeerOnline(FakeIds.phone, 'Pixel 8')),
+      (300, const PeerOnline(FakeIds.laptop, 'Work laptop', platform: 'macos')),
+      (600, const PeerOnline(FakeIds.phone, 'Pixel 8', platform: 'android')),
       (
         1000,
         JobAdded(
@@ -543,7 +551,14 @@ class FakeNode implements NodeClient {
       );
     }
     _emit(const PeerFound(FakeIds.deskPc));
-    _emit(const PeerOnline(FakeIds.deskPc, 'Desk PC'));
+    _emit(
+      const PeerOnline(
+        FakeIds.deskPc,
+        'Desk PC',
+        platform: 'windows',
+        formFactor: 'desktop',
+      ),
+    );
   }
 
   /// Port shown as "Auto" in *Connect by address*.

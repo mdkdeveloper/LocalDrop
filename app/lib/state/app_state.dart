@@ -256,12 +256,20 @@ class AppState extends ChangeNotifier {
         // Only sent for a device that isn't connected: seen again, or its
         // connection closed while it is still announced.
         _device(device, (d) => d.copyWith(presence: Presence.found));
-      case PeerOnline(:final device, :final name):
+      case PeerOnline(
+        :final device,
+        :final name,
+        :final platform,
+        :final formFactor,
+      ):
         versionMismatches.removeWhere((v) => v.device == device);
         devices[device] =
             (devices[device] ?? DeviceView(id: device, name: name)).copyWith(
               name: name,
               presence: Presence.online,
+              // A device that didn't say keeps what it said before.
+              platform: platform.isEmpty ? null : platform,
+              formFactor: formFactor.isEmpty ? null : formFactor,
             );
       case PeerOffline(:final device):
         _device(

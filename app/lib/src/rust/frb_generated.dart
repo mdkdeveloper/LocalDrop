@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1012074660;
+  int get rustContentHash => -1566728944;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -452,7 +452,13 @@ abstract class RustLibApi extends BaseApi {
     required bool trustThisNetwork,
   });
 
+  String crateApiNodeLocalFormFactor();
+
+  String crateApiNodeLocalPlatform();
+
   void crateApiNodeSetFileKey({required List<int> key});
+
+  void crateApiNodeSetFormFactor({String? form});
 
   void crateApiNodeSetWifiName({String? name});
 
@@ -3138,13 +3144,57 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  String crateApiNodeLocalFormFactor() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 80)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiNodeLocalFormFactorConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiNodeLocalFormFactorConstMeta =>
+      const TaskConstMeta(debugName: "local_form_factor", argNames: []);
+
+  @override
+  String crateApiNodeLocalPlatform() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 81)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiNodeLocalPlatformConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiNodeLocalPlatformConstMeta =>
+      const TaskConstMeta(debugName: "local_platform", argNames: []);
+
+  @override
   void crateApiNodeSetFileKey({required List<int> key}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_prim_u_8_loose(key, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 80)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 82)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3161,13 +3211,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "set_file_key", argNames: ["key"]);
 
   @override
+  void crateApiNodeSetFormFactor({String? form}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_opt_String(form, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 83)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiNodeSetFormFactorConstMeta,
+        argValues: [form],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiNodeSetFormFactorConstMeta =>
+      const TaskConstMeta(debugName: "set_form_factor", argNames: ["form"]);
+
+  @override
   void crateApiNodeSetWifiName({String? name}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_opt_String(name, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 81)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 84)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -3435,8 +3508,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DeviceDto dco_decode_device_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return DeviceDto(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -3444,6 +3517,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       lastSeenUnix: dco_decode_u_64(arr[3]),
       acceptOverride: dco_decode_opt_box_autoadd_accept_policy_dto(arr[4]),
       queuedJobs: dco_decode_u_32(arr[5]),
+      platform: dco_decode_String(arr[6]),
+      formFactor: dco_decode_String(arr[7]),
     );
   }
 
@@ -3501,8 +3576,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   EventDto dco_decode_event_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 15)
-      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return EventDto(
       kind: dco_decode_event_kind(arr[0]),
       on_: dco_decode_bool(arr[1]),
@@ -3519,6 +3594,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       modes: dco_decode_list_conflict_mode_dto(arr[12]),
       paths: dco_decode_list_String(arr[13]),
       changed: dco_decode_list_changed_file_dto(arr[14]),
+      platform: dco_decode_String(arr[15]),
+      formFactor: dco_decode_String(arr[16]),
     );
   }
 
@@ -4359,6 +4436,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     var var_queuedJobs = sse_decode_u_32(deserializer);
+    var var_platform = sse_decode_String(deserializer);
+    var var_formFactor = sse_decode_String(deserializer);
     return DeviceDto(
       id: var_id,
       name: var_name,
@@ -4366,6 +4445,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       lastSeenUnix: var_lastSeenUnix,
       acceptOverride: var_acceptOverride,
       queuedJobs: var_queuedJobs,
+      platform: var_platform,
+      formFactor: var_formFactor,
     );
   }
 
@@ -4437,6 +4518,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_modes = sse_decode_list_conflict_mode_dto(deserializer);
     var var_paths = sse_decode_list_String(deserializer);
     var var_changed = sse_decode_list_changed_file_dto(deserializer);
+    var var_platform = sse_decode_String(deserializer);
+    var var_formFactor = sse_decode_String(deserializer);
     return EventDto(
       kind: var_kind,
       on_: var_on_,
@@ -4453,6 +4536,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       modes: var_modes,
       paths: var_paths,
       changed: var_changed,
+      platform: var_platform,
+      formFactor: var_formFactor,
     );
   }
 
@@ -5510,6 +5595,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       serializer,
     );
     sse_encode_u_32(self.queuedJobs, serializer);
+    sse_encode_String(self.platform, serializer);
+    sse_encode_String(self.formFactor, serializer);
   }
 
   @protected
@@ -5568,6 +5655,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_conflict_mode_dto(self.modes, serializer);
     sse_encode_list_String(self.paths, serializer);
     sse_encode_list_changed_file_dto(self.changed, serializer);
+    sse_encode_String(self.platform, serializer);
+    sse_encode_String(self.formFactor, serializer);
   }
 
   @protected

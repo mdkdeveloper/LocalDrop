@@ -36,6 +36,9 @@ class RustNode implements NodeClient {
   /// Android: the Wi-Fi name the phone is on (`null`: unknown).
   static void setWifiName(String? name) => rs.setWifiName(name: name);
 
+  /// Phones and tablets: which one this is (the core can't tell them apart).
+  static void setFormFactor(String? form) => rs.setFormFactor(form: form);
+
   rs.LdNode get _n => _node ?? (throw StateError('Not in a group yet'));
 
   @override
@@ -325,6 +328,8 @@ class RustNode implements NodeClient {
     visible: _n.visible(),
     fixedPort: _n.fixedPort(),
     port: _n.listenPort(),
+    platform: rs.localPlatform(),
+    formFactor: rs.localFormFactor(),
   );
 
   @override
@@ -773,6 +778,8 @@ class RustNode implements NodeClient {
       null => null,
     },
     queuedJobs: d.queuedJobs,
+    platform: d.platform,
+    formFactor: d.formFactor,
   );
 
   static Destination _destination(rs.DestinationDto d) => d.shareId.isEmpty
@@ -814,7 +821,12 @@ class RustNode implements NodeClient {
     rs.EventKind.discoveryChanged => DiscoveryChanged(e.on_, e.count),
     rs.EventKind.untrustedNetwork => UntrustedNetwork(e.id, e.text),
     rs.EventKind.peerFound => PeerFound(e.id),
-    rs.EventKind.peerOnline => PeerOnline(e.id, e.text),
+    rs.EventKind.peerOnline => PeerOnline(
+      e.id,
+      e.text,
+      platform: e.platform,
+      formFactor: e.formFactor,
+    ),
     rs.EventKind.peerOffline => PeerOffline(e.id),
     rs.EventKind.keyMismatch => KeyMismatch(e.id, e.text),
     rs.EventKind.versionMismatch => VersionMismatch(

@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1012074660;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1566728944;
 
 // Section: executor
 
@@ -4188,6 +4188,64 @@ fn wire__crate__api__node__join_group_impl(
         },
     )
 }
+fn wire__crate__api__node__local_form_factor_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "local_form_factor",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::node::local_form_factor())?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__node__local_platform_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "local_platform",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::node::local_platform())?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__node__set_file_key_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -4213,6 +4271,38 @@ fn wire__crate__api__node__set_file_key_impl(
             deserializer.end();
             transform_result_sse::<_, String>((move || {
                 let output_ok = crate::api::node::set_file_key(api_key)?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__node__set_form_factor_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_form_factor",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_form = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::node::set_form_factor(api_form);
+                })?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -4463,6 +4553,8 @@ impl SseDecode for crate::api::node::DeviceDto {
         let mut var_acceptOverride =
             <Option<crate::api::node::AcceptPolicyDto>>::sse_decode(deserializer);
         let mut var_queuedJobs = <u32>::sse_decode(deserializer);
+        let mut var_platform = <String>::sse_decode(deserializer);
+        let mut var_formFactor = <String>::sse_decode(deserializer);
         return crate::api::node::DeviceDto {
             id: var_id,
             name: var_name,
@@ -4470,6 +4562,8 @@ impl SseDecode for crate::api::node::DeviceDto {
             last_seen_unix: var_lastSeenUnix,
             accept_override: var_acceptOverride,
             queued_jobs: var_queuedJobs,
+            platform: var_platform,
+            form_factor: var_formFactor,
         };
     }
 }
@@ -4558,6 +4652,8 @@ impl SseDecode for crate::api::node::EventDto {
         let mut var_modes = <Vec<crate::api::node::ConflictModeDto>>::sse_decode(deserializer);
         let mut var_paths = <Vec<String>>::sse_decode(deserializer);
         let mut var_changed = <Vec<crate::api::node::ChangedFileDto>>::sse_decode(deserializer);
+        let mut var_platform = <String>::sse_decode(deserializer);
+        let mut var_formFactor = <String>::sse_decode(deserializer);
         return crate::api::node::EventDto {
             kind: var_kind,
             on: var_on_,
@@ -4574,6 +4670,8 @@ impl SseDecode for crate::api::node::EventDto {
             modes: var_modes,
             paths: var_paths,
             changed: var_changed,
+            platform: var_platform,
+            form_factor: var_formFactor,
         };
     }
 }
@@ -5546,8 +5644,11 @@ fn pde_ffi_dispatcher_sync_impl(
         75 => wire__crate__api__node__default_home_impl(ptr, rust_vec_len, data_len),
         76 => wire__crate__api__node__disk_space_impl(ptr, rust_vec_len, data_len),
         78 => wire__crate__api__node__is_joined_impl(ptr, rust_vec_len, data_len),
-        80 => wire__crate__api__node__set_file_key_impl(ptr, rust_vec_len, data_len),
-        81 => wire__crate__api__node__set_wifi_name_impl(ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__node__local_form_factor_impl(ptr, rust_vec_len, data_len),
+        81 => wire__crate__api__node__local_platform_impl(ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__node__set_file_key_impl(ptr, rust_vec_len, data_len),
+        83 => wire__crate__api__node__set_form_factor_impl(ptr, rust_vec_len, data_len),
+        84 => wire__crate__api__node__set_wifi_name_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5785,6 +5886,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::node::DeviceDto {
             self.last_seen_unix.into_into_dart().into_dart(),
             self.accept_override.into_into_dart().into_dart(),
             self.queued_jobs.into_into_dart().into_dart(),
+            self.platform.into_into_dart().into_dart(),
+            self.form_factor.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -5918,6 +6021,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::node::EventDto {
             self.modes.into_into_dart().into_dart(),
             self.paths.into_into_dart().into_dart(),
             self.changed.into_into_dart().into_dart(),
+            self.platform.into_into_dart().into_dart(),
+            self.form_factor.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -6694,6 +6799,8 @@ impl SseEncode for crate::api::node::DeviceDto {
         <u64>::sse_encode(self.last_seen_unix, serializer);
         <Option<crate::api::node::AcceptPolicyDto>>::sse_encode(self.accept_override, serializer);
         <u32>::sse_encode(self.queued_jobs, serializer);
+        <String>::sse_encode(self.platform, serializer);
+        <String>::sse_encode(self.form_factor, serializer);
     }
 }
 
@@ -6774,6 +6881,8 @@ impl SseEncode for crate::api::node::EventDto {
         <Vec<crate::api::node::ConflictModeDto>>::sse_encode(self.modes, serializer);
         <Vec<String>>::sse_encode(self.paths, serializer);
         <Vec<crate::api::node::ChangedFileDto>>::sse_encode(self.changed, serializer);
+        <String>::sse_encode(self.platform, serializer);
+        <String>::sse_encode(self.form_factor, serializer);
     }
 }
 

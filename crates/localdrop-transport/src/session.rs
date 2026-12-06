@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use localdrop_core::{DeviceId, Error, PublicKey, Result};
 use localdrop_protocol::{
-    Capabilities, ControlMessage, MAX_FRAME_LEN, clean_device_name, decode_frame, encode_frame,
+    CAP_DEVICE_INFO, Capabilities, ControlMessage, MAX_FRAME_LEN, clean_device_name,
+    clean_platform, decode_frame, encode_frame,
 };
 use quinn::{ConnectionError, RecvStream, SendStream};
 use tokio::sync::{mpsc, oneshot};
@@ -48,6 +49,12 @@ pub struct PeerInfo {
     pub name: String,
     /// Capabilities from its `Hello`.
     pub capabilities: Capabilities,
+    /// Platform from its `DeviceInfo` (`windows`, `linux:ubuntu`, …); empty if it
+    /// didn't say.
+    pub platform: String,
+    /// Form factor from its `DeviceInfo` (`phone`, `tablet`, `laptop`, `desktop`);
+    /// empty if it didn't say.
+    pub form_factor: String,
     /// Remote address.
     pub addr: SocketAddr,
 }
@@ -368,7 +375,7 @@ async fn establish_inner(
             protocol_version: local.version(),
             device_id: local.device_id,
             device_name: name,
-            capabilities: 0,
+            capabilities: CAP_DEVICE_INFO,
         },
     )
     .await?;
@@ -394,6 +401,27 @@ async fn establish_inner(
     if let Some(want) = expect.filter(|w| *w != actual) {
         return Err(Error::KeyMismatch(want));
     }
+    // 3. DeviceInfo, both ways, when both sides know it.
+    let (mut platform, mut form_factor) = (String::new(), String::new());
+    if capabilities & CAP_DEVICE_INFO != 0 {
+        write_frame(
+            &mut send,
+            &ControlMessage::DeviceInfo {
+                platform: local.platform.clone(),
+                form_factor: localdrop_protocol::local_form_factor(),
+            },
+        )
+        .await?;
+        let Some(ControlMessage::DeviceInfo {
+            platform: p,
+            form_factor: f,
+        }) = read_frame(&mut recv).await?
+        else {
+            return Err(Error::Protocol("expected DeviceInfo".into()));
+        };
+        platform = clean_platform(&p);
+        form_factor = clean_platform(&f);
+    }
 
     let (tx, rx) = mpsc::unbounded_channel();
     let session = Arc::new(Session {
@@ -405,6 +433,8 @@ async fn establish_inner(
             public_key: theirs,
             name: clean_device_name(&device_name),
             capabilities,
+            platform,
+            form_factor,
             addr: conn.remote_address(),
         },
         writer: tokio::sync::Mutex::new(send),

@@ -70,6 +70,7 @@ listings) are split across several frames.
 | Message | Meaning |
 |---|---|
 | `Hello{protocol_version, device_id, device_name, capabilities}` | First message from both sides. `device_id` must match the authenticated key. |
+| `DeviceInfo{platform, form_factor}` | Right after `Hello`, from both sides, when both set capability bit 1 (`CAP_DEVICE_INFO`). `platform`: `windows`, `macos`, `linux`, `linux:<os-release ID>` (`linux:omarchy` for Arch with Omarchy), `android`, `ios`. `form_factor`: `phone`, `tablet`, `laptop`, `desktop` or empty. Unknown values are shown as unknown; they pick the device icon (shape + logo). |
 | `Ping` / `Pong` | Liveness. |
 
 ### Jobs
@@ -204,6 +205,8 @@ Name collisions caused by sanitizing (e.g. `a:b` and `ab`) are handled like conf
 - So that a mismatch can be told from anything else, every version keeps the ALPN
   `localdrop/1`, the membership handshake and `Hello` as the first message on the
   control stream with this layout; a new version changes what comes after `Hello`.
-- `capabilities` (bit set) allows optional features without a version bump.
+- `capabilities` (bit set) allows optional features without a version bump. Bit 1:
+  `DeviceInfo` after `Hello`. New control messages go at the end of `ControlMessage`
+  (postcard numbers variants by position).
 - Announcement format and key derivation are versioned separately (announcement byte 4,
   `v1` in HKDF labels).

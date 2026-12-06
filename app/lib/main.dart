@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 
 import 'app.dart';
 import 'node/fake_node.dart';
@@ -34,6 +35,8 @@ Future<void> main(List<String> args) async {
   } else {
     await RustNode.init();
     if (android != null) RustNode.setFileKey(android.fileKey);
+    final form = _mobileFormFactor();
+    if (form != null) RustNode.setFormFactor(form);
     node = RustNode(
       home: home.isNotEmpty ? home : android?.home,
       defaultInbox: android?.inbox,
@@ -64,4 +67,19 @@ Future<void> main(List<String> args) async {
       state.joined ? shell?.hideWindow() : shell?.showWindow();
     }
   }
+}
+
+/// Phones and tablets: which one this is, by the screen's shorter side (600 dp and up
+/// is a tablet, as in Material's window classes). Uses the display, not a window: on
+/// Android the service can start the app without one. Null on desktops, where the core
+/// knows laptop from desktop.
+String? _mobileFormFactor() {
+  if (defaultTargetPlatform != TargetPlatform.android &&
+      defaultTargetPlatform != TargetPlatform.iOS) {
+    return null;
+  }
+  final displays = WidgetsBinding.instance.platformDispatcher.displays;
+  if (displays.isEmpty) return null;
+  final d = displays.first;
+  return (d.size / d.devicePixelRatio).shortestSide >= 600 ? 'tablet' : 'phone';
 }

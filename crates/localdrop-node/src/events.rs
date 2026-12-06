@@ -37,6 +37,10 @@ pub enum NodeEvent {
         device: DeviceId,
         /// Device name from `Hello`.
         name: String,
+        /// Platform from `DeviceInfo` (`windows`, `linux:ubuntu`, …); empty if unknown.
+        platform: String,
+        /// Form factor from `DeviceInfo` (`phone`, `laptop`, …); empty if unknown.
+        form_factor: String,
     },
     /// A group member went away.
     PeerOffline {

@@ -203,6 +203,8 @@ mod tests {
             name: "dev".into(),
             last_seen_unix: 0,
             accept_override: None,
+            platform: String::new(),
+            form_factor: String::new(),
         }
     }
 

@@ -57,3 +57,15 @@ python styled.py wire                  # re-link the styled prototype
   *Styled · Desktop*, *Styled · Phone*, and their dark variants.
 
 Renders go to `out/` (git-ignored). The design file itself is `../localdrop-wireframes.figcraft`.
+
+## Device icons
+
+`device_icons.py` draws the device icons in two parts, the device shape (phone, tablet,
+laptop, desktop) and the platform logo, on the page **Device icons** (Light and Dark),
+and writes the same geometry to `app/lib/ui/device_icons.g.dart`, where `DeviceIcon`
+puts the two together.
+
+```bash
+python device_icons.py         # sheet + Dart file + renders in out/
+python device_icons.py dart    # only the Dart file
+```

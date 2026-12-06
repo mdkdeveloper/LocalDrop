@@ -1578,7 +1578,7 @@ fn print_event(node: &Node, ev: &NodeEvent) {
                 .collect();
             println!("{t} found {device} at {}", addrs.join(", "));
         }
-        NodeEvent::PeerOnline { device, name } => {
+        NodeEvent::PeerOnline { device, name, .. } => {
             println!("{t} {name} ({device}) is online")
         }
         NodeEvent::KeyMismatch { device, name } => {

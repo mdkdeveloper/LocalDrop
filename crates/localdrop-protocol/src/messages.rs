@@ -8,8 +8,12 @@ use serde::{Deserialize, Serialize};
 pub const PROTOCOL_VERSION: u16 = 1;
 
 /// Optional features, exchanged in [`ControlMessage::Hello`] as a bit set so that new
-/// features don't need a version bump. No bits are defined in v1.
+/// features don't need a version bump.
 pub type Capabilities = u64;
+
+/// The sender understands [`ControlMessage::DeviceInfo`]: when both sides set it, each
+/// sends one right after `Hello`.
+pub const CAP_DEVICE_INFO: Capabilities = 1;
 
 // ---------------------------------------------------------------------------------------
 // Shared types
@@ -316,6 +320,16 @@ pub enum ControlMessage {
         job_id: JobId,
         /// Bytes written so far for the whole job.
         bytes_written: u64,
+    },
+
+    /// More about the sender, right after `Hello` when both sides set
+    /// [`CAP_DEVICE_INFO`]. New variants go after this one: older builds decode
+    /// variants by position.
+    DeviceInfo {
+        /// Platform, see [`crate::platform`] (`windows`, `linux:ubuntu`, `ios`, …).
+        platform: String,
+        /// `phone`, `tablet`, `laptop`, `desktop`; empty = unknown.
+        form_factor: String,
     },
 }
 

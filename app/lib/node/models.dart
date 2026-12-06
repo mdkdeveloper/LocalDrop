@@ -199,10 +199,16 @@ class ThisDevice {
     this.visible = true,
     this.fixedPort = 0,
     this.port,
+    this.platform = '',
+    this.formFactor = '',
   });
 
   final String id;
   final String name;
+
+  /// What other devices see: see [DeviceView.platform] and [DeviceView.formFactor].
+  final String platform;
+  final String formFactor;
 
   /// *Visible to your group*: announce, or only browse.
   final bool visible;
@@ -228,6 +234,8 @@ class DeviceView {
     this.lastSeenUnix = 0,
     this.acceptOverride,
     this.queuedJobs = 0,
+    this.platform = '',
+    this.formFactor = '',
   });
 
   final String id;
@@ -237,14 +245,25 @@ class DeviceView {
   final AcceptPolicy? acceptOverride;
   final int queuedJobs;
 
+  /// The platform it last announced: `windows`, `macos`, `linux`, `linux:<distro>`,
+  /// `android`, `ios`; empty = unknown. Picks the logo in its icon.
+  final String platform;
+
+  /// `phone`, `tablet`, `laptop`, `desktop`; empty = unknown. Picks the icon's shape.
+  final String formFactor;
+
   DeviceView copyWith({
     String? name,
     Presence? presence,
     int? lastSeenUnix,
     int? queuedJobs,
     AcceptPolicy? Function()? acceptOverride,
+    String? platform,
+    String? formFactor,
   }) => DeviceView(
     id: id,
+    platform: platform ?? this.platform,
+    formFactor: formFactor ?? this.formFactor,
     name: name ?? this.name,
     presence: presence ?? this.presence,
     lastSeenUnix: lastSeenUnix ?? this.lastSeenUnix,
@@ -381,9 +400,18 @@ class PeerFound extends NodeEvent {
 }
 
 class PeerOnline extends NodeEvent {
-  const PeerOnline(this.device, this.name);
+  const PeerOnline(
+    this.device,
+    this.name, {
+    this.platform = '',
+    this.formFactor = '',
+  });
   final String device;
   final String name;
+
+  /// As in [DeviceView]; empty if it didn't say.
+  final String platform;
+  final String formFactor;
 }
 
 class PeerOffline extends NodeEvent {

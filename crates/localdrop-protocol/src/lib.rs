@@ -12,6 +12,7 @@ pub mod codec;
 pub mod limits;
 pub mod messages;
 pub mod names;
+pub mod platform;
 
 pub use codec::{MAX_FRAME_LEN, decode_frame, encode_frame};
 pub use limits::{
@@ -20,10 +21,11 @@ pub use limits::{
     content_hash, manifest_chunks, segment_count,
 };
 pub use messages::{
-    Capabilities, Conflict, ConflictMode, ControlMessage, Cursor, DeleteMode, Destination,
-    DirEntry, EffectivePermissions, EntryHeader, EntryKind, EntryTrailer, FailedFile,
+    CAP_DEVICE_INFO, Capabilities, Conflict, ConflictMode, ControlMessage, Cursor, DeleteMode,
+    Destination, DirEntry, EffectivePermissions, EntryHeader, EntryKind, EntryTrailer, FailedFile,
     FileFailReason, ManifestEntry, PROTOCOL_VERSION, PathResult, PendingReason, RejectReason,
     Request, Response, ResumePoint, SearchHit, SegmentTrailer, ShareInfo, SkipReason, StatEntry,
     UnitHeader, UnitKind,
 };
 pub use names::{clean_device_name, is_reserved_name, sanitize_file_name};
+pub use platform::{clean_platform, local_form_factor, local_platform, set_form_factor};

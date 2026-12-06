@@ -4,6 +4,7 @@ import '../app.dart';
 import '../node/models.dart';
 import '../theme/theme.dart';
 import 'app_settings.dart';
+import 'device_icon.dart';
 import 'dialogs.dart';
 import 'format.dart';
 import 'group_screens.dart' show shortId;
@@ -48,7 +49,13 @@ class KnownDevicesList extends StatelessWidget {
         GroupCard(
           children: [
             ListTile(
-              leading: Icon(Icons.computer, color: c.mute),
+              leading: DeviceIcon(
+                platform: s.me?.platform ?? '',
+                formFactor: s.me?.formFactor ?? '',
+                fallback: Icons.computer,
+                size: 24,
+                color: c.mute,
+              ),
               title: Text('${s.deviceName} (this device)'),
               subtitle: Text(
                 s.me == null ? '' : shortId(s.me!.id),

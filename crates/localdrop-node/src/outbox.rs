@@ -419,6 +419,8 @@ mod tests {
                     name: other.name.into(),
                     last_seen_unix: 1,
                     accept_override: None,
+                    platform: String::new(),
+                    form_factor: String::new(),
                 })
                 .unwrap();
         }
@@ -597,6 +599,8 @@ mod tests {
                 name: "Desk PC".into(),
                 last_seen_unix: 1,
                 accept_override: None,
+                platform: String::new(),
+                form_factor: String::new(),
             })
             .unwrap();
         let soon = queue(&a, peer.id(), &[root.join("f.txt")], Destination::Inbox);

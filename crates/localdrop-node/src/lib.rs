@@ -47,6 +47,7 @@ pub use localdrop_fs::{
 };
 use localdrop_protocol::{Cursor, DirEntry, Request, Response, SearchHit};
 pub use localdrop_protocol::{DeleteMode, EntryKind, FileFailReason, ShareInfo, SkipReason};
+pub use localdrop_protocol::{local_form_factor, local_platform, set_form_factor};
 pub use localdrop_store::{Direction, JobState};
 use localdrop_store::{Job, SourceStorage, Store};
 pub use settings::{
@@ -548,6 +549,8 @@ impl Node {
                     name: d.name,
                     last_seen_unix: d.last_seen_unix,
                     accept_override: d.accept_override,
+                    platform: d.platform,
+                    form_factor: d.form_factor,
                 })
             })
             .collect::<Result<_>>()?;
@@ -560,6 +563,8 @@ impl Node {
                     last_seen_unix: 0,
                     accept_override: None,
                     queued_jobs: 0,
+                    platform: String::new(),
+                    form_factor: String::new(),
                 });
             }
         }
@@ -1475,6 +1480,8 @@ mod tests {
                 name: "phone".into(),
                 last_seen_unix: 0,
                 accept_override: None,
+                platform: String::new(),
+                form_factor: String::new(),
             })
             .unwrap();
         pk.device_id()

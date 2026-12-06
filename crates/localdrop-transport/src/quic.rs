@@ -41,6 +41,8 @@ pub(crate) struct Local {
     pub public_key: PublicKey,
     pub device_id: DeviceId,
     pub name: Mutex<String>,
+    /// [`localdrop_protocol::local_platform`], sent in `DeviceInfo`.
+    pub platform: String,
     limiter: Mutex<RateLimiter>,
     allow: RwLock<Option<AllowFn>>,
     /// [`PROTOCOL_VERSION`], except in tests of a version mismatch.
@@ -165,6 +167,7 @@ impl Endpoint {
                 public_key: identity.public_key(),
                 device_id: identity.device_id(),
                 name: Mutex::new(device_name.into()),
+                platform: localdrop_protocol::local_platform(),
                 limiter: Mutex::new(RateLimiter::new()),
                 allow: RwLock::new(None),
                 version: AtomicU16::new(PROTOCOL_VERSION),

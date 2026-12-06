@@ -20,6 +20,12 @@ pub struct KnownDevice {
     pub last_seen_unix: u64,
     /// Per-device accept policy override.
     pub accept_override: Option<AcceptPolicy>,
+    /// Last announced platform (`windows`, `linux:ubuntu`, …); empty = unknown.
+    pub platform: String,
+    /// Last announced form factor (`phone`, `tablet`, `laptop`, `desktop`); empty =
+    /// unknown. `platform` and this stay the last fields: records written before they
+    /// existed end before them.
+    pub form_factor: String,
 }
 
 /// Which pair queue a job is in, seen from this device.

@@ -162,6 +162,10 @@ mod tests {
                 job_id,
                 bytes_written: 4,
             },
+            ControlMessage::DeviceInfo {
+                platform: "linux:steamos".into(),
+                form_factor: "laptop".into(),
+            },
             ControlMessage::JobReject {
                 job_id,
                 reason: RejectReason::NoAnswer,
