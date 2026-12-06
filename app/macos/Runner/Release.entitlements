@@ -2,7 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- No App Sandbox: the Rust node discovers peers over mDNS/UDP broadcast and reads
+	     and writes any folder the user shares or receives into, which the sandbox blocks
+	     (and redirects ~/Downloads into the container). Shipped as a DMG, not the App Store. -->
 	<key>com.apple.security.app-sandbox</key>
-	<true/>
+	<false/>
 </dict>
 </plist>
