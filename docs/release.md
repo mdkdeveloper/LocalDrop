@@ -26,22 +26,28 @@ the end (`LOCALDROP_NO_OPEN=1` skips that):
 
 | Script | Runs on | Makes |
 |---|---|---|
-| `scriptsuild-windows.bat [-SkipBuild]` | Windows | `-windows-x64-setup.exe` |
-| `scriptsuild-android.bat [--apk-only]` | Windows | three `-android-<abi>.apk` and `-android.aab` |
+| `scripts\build-windows.bat [-SkipBuild]` | Windows | `-windows-x64-setup.exe` |
+| `scripts\build-android.bat [--apk-only]` | Windows | three `-android-<abi>.apk` and `-android.aab` |
 | `scripts/build-android.sh [--apk-only]` | Linux, macOS | the same |
-| `scriptsuild-linux-wsl.bat [--setup]` | Windows with WSL2 | `-linux-x64.tar.gz` |
-| `scripts/build-linux.sh` | Linux | `-linux-x64.tar.gz` |
+| `scripts\build-linux-wsl.bat [--setup]` | Windows with WSL2 | `-linux-x64.tar.gz` and `-linux-x64.AppImage` |
+| `scripts/build-linux.sh [--no-appimage]` | Linux | `-linux-x64.tar.gz` and `-linux-x64.AppImage` |
 | `scripts/build-macos.sh` | macOS | `-macos.dmg` (self-signed) |
 | `scripts/macos-make-cert.sh [--force]` | macOS | the signing certificate (below) |
 | `scripts\clean.bat [--all] [--wsl]` | Windows | clears the caches (below) |
 | `scripts/clean.sh [--all]` | Linux, macOS | the same |
 
-- **WSL2**: the first time, `scriptsuild-linux-wsl.bat --setup` installs the build
+- **WSL2**: the first time, `scripts\build-linux-wsl.bat --setup` installs the build
   packages, Rust and the Windows machine's Flutter version into the WSL distribution
   (`scripts/linux-setup.sh`; WSL's default distribution, or `LOCALDROP_WSL_DISTRO`). Each
   build copies the working tree into `~/LocalDrop-build` inside WSL, since building on
   `/mnt/d` is slow and would mix Linux build files into `app/build` and `.dart_tool`.
 - On Linux itself, `scripts/linux-setup.sh` installs the same (Ubuntu/Debian).
+- **Linux packages**: the `.tar.gz` is the bundle, run as `./localdrop` from the unpacked
+  folder (`lib/` and `data/` stay next to it); the `.AppImage` is the same bundle in one
+  file (`chmod +x`, then run it). `build-linux.sh` fetches `appimagetool` on first use
+  into `~/.cache/localdrop`. Either one, run as it is, copies its desktop entry and icons
+  into `~/.local/share` at start (unless a package installed them under `/usr/share`),
+  so docks and Wayland show the app's icon; the entry starts that copy of the app.
 - **macOS**: `scripts/macos-make-cert.sh` makes a free self-signed code signing
   certificate, "LocalDrop Self-Signed" (or `LOCALDROP_SIGN_IDENTITY`), in the login
   keychain, once per Mac (it asks for the password to trust it). `build-macos.sh` then

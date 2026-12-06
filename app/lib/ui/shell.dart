@@ -411,6 +411,10 @@ const double _sideInset = 8;
 /// From a row's edge to its 28 px icon: centred in the rail (64 − 2·8 − 28) / 2.
 const double _sideLeadPad = 10;
 
+/// Devices get a bigger icon than the other rows, so the platform logo in it reads;
+/// it keeps the same centre.
+const double _sideAvatarSize = 40;
+
 /// A row's inner width when expanded: rows are laid out at this width and clipped,
 /// so text never rewraps while the width changes.
 const double _sideFullInner = LdSize.sidebarWidth - 2 * _sideInset;
@@ -463,7 +467,13 @@ class _Sidebar extends StatelessWidget {
         ? '${d.queuedJobs}'
         : null,
     selected: place == DevicePlace(d.id),
-    lead: DeviceAvatar(d, size: 28),
+    leadMarksSelection: true,
+    leadSize: _sideAvatarSize,
+    lead: DeviceAvatar(
+      d,
+      size: _sideAvatarSize,
+      selected: place == DevicePlace(d.id),
+    ),
     title: d.name,
     sub: d.presence == Presence.offline
         ? [
@@ -700,11 +710,20 @@ class _SideItem extends StatelessWidget {
     this.trailing,
     this.onTap,
     this.badge,
+    this.leadSize = 28,
+    this.leadMarksSelection = false,
   });
 
   /// In the rail: the icon only, the name in a tooltip, [badge] on the icon.
   final _SideProgress progress;
   final String? badge;
+
+  /// The icon's box, centred where a 28 px icon is.
+  final double leadSize;
+
+  /// The icon shows the selection itself (by colour): the row's background fades
+  /// out in the rail, where it would only frame the icon as a bigger box.
+  final bool leadMarksSelection;
 
   final bool selected;
   final Widget lead;
@@ -720,9 +739,9 @@ class _SideItem extends StatelessWidget {
     final p = progress;
     final content = Row(
       children: [
-        const SizedBox(width: _sideLeadPad),
+        SizedBox(width: _sideLeadPad - (leadSize - 28) / 2),
         SizedBox.square(
-          dimension: 28,
+          dimension: leadSize,
           child: Center(
             child: Badge(
               isLabelVisible: badge != null && p.t > 0.5,
@@ -734,7 +753,7 @@ class _SideItem extends StatelessWidget {
           ),
         ),
         if (p.showLabels) ...[
-          const SizedBox(width: 10),
+          SizedBox(width: 10 - (leadSize - 28) / 2),
           Expanded(
             child: Opacity(
               opacity: p.labels,
@@ -778,7 +797,11 @@ class _SideItem extends StatelessWidget {
     Widget item = Padding(
       padding: const EdgeInsets.only(bottom: _sideRowGap),
       child: Material(
-        color: selected ? c.surface2 : Colors.transparent,
+        color: !selected
+            ? Colors.transparent
+            : leadMarksSelection
+            ? c.surface2.withValues(alpha: c.surface2.a * (1 - p.t))
+            : c.surface2,
         borderRadius: BorderRadius.circular(10),
         clipBehavior: Clip.hardEdge,
         child: InkWell(

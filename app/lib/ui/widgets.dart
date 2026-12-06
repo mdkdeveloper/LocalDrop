@@ -33,11 +33,18 @@ class StatusDot extends StatelessWidget {
   }
 }
 
-/// Device icon with its status dot.
+/// Device icon with its status dot. [selected] tints it with the accent colour
+/// (the sidebar marks the open device by colour, not by a bigger box).
 class DeviceAvatar extends StatelessWidget {
-  const DeviceAvatar(this.device, {super.key, this.size = 32});
+  const DeviceAvatar(
+    this.device, {
+    super.key,
+    this.size = 32,
+    this.selected = false,
+  });
   final DeviceView device;
   final double size;
+  final bool selected;
 
   /// For a device that didn't say what it is (older versions): a guess by its name.
   IconData get _fallback {
@@ -66,7 +73,7 @@ class DeviceAvatar extends StatelessWidget {
             width: size,
             height: size,
             decoration: BoxDecoration(
-              color: c.surface2,
+              color: selected ? c.accentSoft : c.surface2,
               borderRadius: BorderRadius.circular(size / 3.5),
             ),
             alignment: Alignment.center,
@@ -77,9 +84,13 @@ class DeviceAvatar extends StatelessWidget {
               size:
                   DeviceIcon.shapeFor(device.formFactor, device.platform) ==
                       null
-                  ? size * 0.56
-                  : size * 0.62,
-              color: device.presence == Presence.offline ? c.faint : c.mute,
+                  ? size * 0.6
+                  : size * 0.8,
+              color: selected
+                  ? c.accent
+                  : device.presence == Presence.offline
+                  ? c.faint
+                  : c.mute,
             ),
           ),
           Positioned(right: 0, bottom: 0, child: StatusDot(device.presence)),

@@ -2,6 +2,8 @@
 
 #include <flutter_linux/flutter_linux.h>
 
+#include <cstring>
+
 #include "flutter/generated_plugin_registrant.h"
 
 struct _MyApplication {
@@ -12,18 +14,140 @@ struct _MyApplication {
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
 // The app icon (linux/packaging/icons, installed into the bundle's data/icons).
-// Installed system-wide (a package puts the icons and
-// dev.localdrop.localdrop.desktop under /usr/share), the icon theme finds it by name;
-// a bundle run as it is finds it next to the executable. On Wayland the compositor
-// takes the icon from the .desktop file matching the application ID.
-static void set_app_icon() {
+//
+// A package puts the icons and dev.localdrop.localdrop.desktop under /usr/share and
+// the desktop finds both by name. A bundle or an AppImage run as it is has neither:
+// the window gets the icon from the files next to the executable (X11 shows it),
+// and the desktop entry and icons are copied into ~/.local/share, since docks and
+// Wayland compositors take the icon only from the .desktop file matching the
+// application ID.
+
+static const int kIconSizes[] = {16, 24, 32, 48, 64, 128, 256, 512};
+
+// The bundle's data/icons, or null.
+static gchar* bundle_icons_dir() {
   g_autofree gchar* exe = g_file_read_link("/proc/self/exe", nullptr);
-  if (exe != nullptr) {
-    g_autofree gchar* dir = g_path_get_dirname(exe);
-    g_autofree gchar* icons = g_build_filename(dir, "data", "icons", nullptr);
-    gtk_icon_theme_append_search_path(gtk_icon_theme_get_default(), icons);
+  if (exe == nullptr) return nullptr;
+  g_autofree gchar* dir = g_path_get_dirname(exe);
+  gchar* icons = g_build_filename(dir, "data", "icons", nullptr);
+  if (!g_file_test(icons, G_FILE_TEST_IS_DIR)) {
+    g_free(icons);
+    return nullptr;
   }
-  gtk_window_set_default_icon_name(APPLICATION_ID);
+  return icons;
+}
+
+static gchar* icon_file(const gchar* icons, int size) {
+  g_autofree gchar* dim = g_strdup_printf("%dx%d", size, size);
+  g_autofree gchar* name = g_strconcat(APPLICATION_ID, ".png", nullptr);
+  return g_build_filename(icons, "hicolor", dim, "apps", name, nullptr);
+}
+
+// Writes [contents] to [path] unless it already holds exactly that.
+static void write_if_changed(const gchar* path, const gchar* contents,
+                             gsize length) {
+  g_autofree gchar* old = nullptr;
+  gsize old_length = 0;
+  if (g_file_get_contents(path, &old, &old_length, nullptr) &&
+      old_length == length && memcmp(old, contents, length) == 0) {
+    return;
+  }
+  g_autofree gchar* dir = g_path_get_dirname(path);
+  g_mkdir_with_parents(dir, 0755);
+  g_autoptr(GError) error = nullptr;
+  if (!g_file_set_contents(path, contents, length, &error)) {
+    g_warning("Desktop integration: %s", error->message);
+  }
+}
+
+// Quotes a path for a desktop entry's Exec key.
+static gchar* exec_quote(const gchar* path) {
+  GString* out = g_string_new("\"");
+  for (const gchar* c = path; *c != '\0'; c++) {
+    if (*c == '"' || *c == '`' || *c == '$' || *c == '\\') {
+      g_string_append_c(out, '\\');
+    }
+    g_string_append_c(out, *c);
+  }
+  g_string_append_c(out, '"');
+  return g_string_free(out, FALSE);
+}
+
+// Copies the desktop entry (Exec pointing at this copy of the app) and the icons
+// into ~/.local/share, unless a package installed them.
+static void integrate_desktop(const gchar* icons) {
+  g_autofree gchar* desktop_name = g_strconcat(APPLICATION_ID, ".desktop", nullptr);
+  const gchar* const* system_dirs = g_get_system_data_dirs();
+  for (int i = 0; system_dirs[i] != nullptr; i++) {
+    g_autofree gchar* installed =
+        g_build_filename(system_dirs[i], "applications", desktop_name, nullptr);
+    if (g_file_test(installed, G_FILE_TEST_EXISTS)) return;
+  }
+  if (g_getenv("FLATPAK_ID") != nullptr || g_getenv("SNAP") != nullptr) return;
+
+  // An AppImage runs from a temporary mount: the entry starts the AppImage itself.
+  const gchar* appimage = g_getenv("APPIMAGE");
+  g_autofree gchar* exe = appimage != nullptr
+                              ? g_strdup(appimage)
+                              : g_file_read_link("/proc/self/exe", nullptr);
+  if (exe == nullptr) return;
+
+  g_autofree gchar* template_path = g_build_filename(
+      icons, "..", desktop_name, nullptr);
+  g_autofree gchar* entry = nullptr;
+  if (!g_file_get_contents(template_path, &entry, nullptr, nullptr)) return;
+  g_autofree gchar* quoted = exec_quote(exe);
+  g_autofree gchar* exec_line = g_strconcat("Exec=", quoted, nullptr);
+  g_auto(GStrv) lines = g_strsplit(entry, "\n", -1);
+  for (int i = 0; lines[i] != nullptr; i++) {
+    if (g_str_has_prefix(lines[i], "Exec=")) {
+      g_free(lines[i]);
+      lines[i] = g_strdup(exec_line);
+    }
+  }
+  g_autofree gchar* text = g_strjoinv("\n", lines);
+
+  const gchar* data = g_get_user_data_dir();
+  g_autofree gchar* user_icons = g_build_filename(data, "icons", nullptr);
+  for (int size : kIconSizes) {
+    g_autofree gchar* from = icon_file(icons, size);
+    g_autofree gchar* to = icon_file(user_icons, size);
+    g_autofree gchar* bytes = nullptr;
+    gsize length = 0;
+    if (g_file_get_contents(from, &bytes, &length, nullptr)) {
+      write_if_changed(to, bytes, length);
+    }
+  }
+  g_autofree gchar* entry_path =
+      g_build_filename(data, "applications", desktop_name, nullptr);
+  write_if_changed(entry_path, text, strlen(text));
+}
+
+static void set_app_icon() {
+  g_autofree gchar* icons = bundle_icons_dir();
+  if (icons != nullptr) {
+    gtk_icon_theme_append_search_path(gtk_icon_theme_get_default(), icons);
+    // The files themselves, so the window has the icon even where the theme
+    // lookup misses it.
+    GList* list = nullptr;
+    for (int size : kIconSizes) {
+      g_autofree gchar* path = icon_file(icons, size);
+      GdkPixbuf* pixbuf = gdk_pixbuf_new_from_file(path, nullptr);
+      if (pixbuf != nullptr) list = g_list_append(list, pixbuf);
+    }
+    if (list != nullptr) {
+      gtk_window_set_default_icon_list(list);
+      g_list_free_full(list, g_object_unref);
+    } else {
+      gtk_window_set_default_icon_name(APPLICATION_ID);
+    }
+#ifdef NDEBUG
+    // Not from `flutter run`: the entry would point at a debug build.
+    integrate_desktop(icons);
+#endif
+  } else {
+    gtk_window_set_default_icon_name(APPLICATION_ID);
+  }
 }
 
 // Called when first Flutter frame received.

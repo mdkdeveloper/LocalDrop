@@ -1,6 +1,6 @@
 @echo off
 rem Linux build from Windows through WSL2 (scripts/wsl-build-linux.sh): copies the
-rem working tree into WSL, builds there and puts the .tar.gz into dist\.
+rem working tree into WSL, builds there and puts the .tar.gz and .AppImage into dist\.
 rem   scripts\build-linux-wsl.bat            build
 rem   scripts\build-linux-wsl.bat --setup    first install packages, Rust and Flutter
 rem                                          (the same Flutter version as on Windows)
