@@ -31,7 +31,8 @@ the end (`LOCALDROP_NO_OPEN=1` skips that):
 | `scripts/build-android.sh [--apk-only]` | Linux, macOS | the same |
 | `scriptsuild-linux-wsl.bat [--setup]` | Windows with WSL2 | `-linux-x64.tar.gz` |
 | `scripts/build-linux.sh` | Linux | `-linux-x64.tar.gz` |
-| `scripts/build-macos.sh` | macOS | `-macos.dmg` (unsigned) |
+| `scripts/build-macos.sh` | macOS | `-macos.dmg` (self-signed) |
+| `scripts/macos-make-cert.sh [--force]` | macOS | the signing certificate (below) |
 | `scripts\clean.bat [--all] [--wsl]` | Windows | clears the caches (below) |
 | `scripts/clean.sh [--all]` | Linux, macOS | the same |
 
@@ -41,8 +42,14 @@ the end (`LOCALDROP_NO_OPEN=1` skips that):
   build copies the working tree into `~/LocalDrop-build` inside WSL, since building on
   `/mnt/d` is slow and would mix Linux build files into `app/build` and `.dart_tool`.
 - On Linux itself, `scripts/linux-setup.sh` installs the same (Ubuntu/Debian).
-- **macOS** isn't tested yet (no Mac). The `.app` has no Developer ID signature and isn't
-  notarized, so Gatekeeper asks on first start.
+- **macOS**: `scripts/macos-make-cert.sh` makes a free self-signed code signing
+  certificate, "LocalDrop Self-Signed" (or `LOCALDROP_SIGN_IDENTITY`), in the login
+  keychain, once per Mac (it asks for the password to trust it). `build-macos.sh` then
+  signs the app and the DMG with it; without it the app keeps Xcode's ad-hoc signature.
+  It isn't a Developer ID and the app isn't notarized, so Gatekeeper still asks on first
+  start, but the signature stays the same between builds, so macOS keeps the Local
+  Network and folder permissions across updates. To sign on another Mac, export the
+  certificate with its key from Keychain Access (.p12) and import it there.
 - Don't run two builds at once: they share `app/build` and `.dart_tool`, and a broken
   build there shows up as errors inside Flutter's own sources.
 - **Clean**: `clean` runs `flutter clean` and `flutter pub get` in `app/` (the fix for
