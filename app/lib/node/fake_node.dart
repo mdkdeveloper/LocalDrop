@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'models.dart';
 import 'node_client.dart';
 
@@ -348,9 +350,44 @@ class FakeNode implements NodeClient {
       deferred: !online,
       destination: destination,
     );
+    _sentNames[id] = names;
     _emit(JobAdded(job));
     if (_canRun(job)) _setState(id, JobState.inProgress);
     return id;
+  }
+
+  /// Names sent by each outgoing job: they show up in the laptop's folder once done.
+  final _sentNames = <String, List<String>>{};
+
+  /// Tests: [id] sends or receives its last byte now.
+  @visibleForTesting
+  void finishJob(String id) {
+    final j = _jobs[id];
+    if (j == null) return;
+    _jobs[id] = j.copyWith(bytesDone: j.bytesTotal);
+    _emit(JobProgress(id, j.bytesTotal, j.bytesTotal, 0));
+    _setState(id, JobState.completed);
+  }
+
+  /// A finished upload into one of the laptop's folders: its items are there now.
+  void _landInRemote(String id) {
+    final j = _jobs[id];
+    final d = j?.destination;
+    final names = _sentNames.remove(id);
+    if (j == null || d is! ShareDestination || names == null) return;
+    final list = _remoteTree['${d.shareId}/${d.path}'];
+    if (list == null) return;
+    for (final n in names) {
+      if (list.any((e) => e.name == n)) continue;
+      list.add(
+        RemoteEntry(
+          name: n,
+          kind: EntryKind.file,
+          size: j.bytesTotal ~/ names.length,
+          mtimeMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    }
   }
 
   @override
@@ -1175,6 +1212,7 @@ class FakeNode implements NodeClient {
     final j = _jobs[id];
     if (j == null || j.state == state) return;
     _jobs[id] = j.copyWith(state: state);
+    if (state == JobState.completed) _landInRemote(id);
     _emit(JobStateChanged(id, state));
   }
 

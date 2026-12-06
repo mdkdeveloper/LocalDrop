@@ -8,6 +8,7 @@ import '../app.dart';
 import '../node/models.dart';
 import '../node/node_client.dart';
 import '../platform/open_file.dart';
+import '../state/app_state.dart' show AppState;
 import '../state/view_layout.dart';
 import '../theme/theme.dart';
 import 'device_screen.dart' show DeviceScreen, SendButton;
@@ -34,6 +35,103 @@ class PaneDrag {
   final List<String> paths;
 }
 
+// -- freshness ----------------------------------------------------------------------
+
+/// How long a listing counts as fresh when its pane is shown again.
+const revisitAfter = Duration(minutes: 1);
+
+/// When a pane last read its folder and whether a transfer changed that folder
+/// since: the browsers read it again when a transfer lands in it, and when the pane
+/// is shown again after [revisitAfter] (at once if a transfer changed it meanwhile).
+mixin _Fresh on ChangeNotifier {
+  DateTime? _readAt;
+  bool _stale = false;
+  bool _busy = false;
+  bool _again = false;
+  bool _gone = false;
+
+  Future<void> refresh();
+
+  /// Whether it may refresh by itself now.
+  bool get _canAuto => true;
+
+  /// Called by `load` once the folder shown was read (or failed to be).
+  void _read() {
+    _readAt = DateTime.now();
+    _stale = false;
+  }
+
+  /// A transfer changed the folder shown: read it now if the pane is [shown],
+  /// otherwise as soon as it is shown again.
+  void transferred({required bool shown}) {
+    if (shown && _canAuto) {
+      _auto();
+    } else {
+      _stale = true;
+    }
+  }
+
+  /// The pane is in view again.
+  void revisit() {
+    final at = _readAt;
+    if (!_canAuto || at == null) return;
+    if (_stale || DateTime.now().difference(at) >= revisitAfter) _auto();
+  }
+
+  /// One refresh at a time; asks made meanwhile make one more.
+  Future<void> _auto() async {
+    if (_busy) {
+      _again = true;
+      return;
+    }
+    _busy = true;
+    try {
+      do {
+        _again = false;
+        if (_gone) return;
+        await refresh();
+      } while (_again);
+    } finally {
+      _busy = false;
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_gone) super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _gone = true;
+    super.dispose();
+  }
+}
+
+/// Local folder of each download started from a browser, by job id: where it lands.
+final _downloadDirs = <String, String>{};
+
+/// A path with `/` separators and no trailing one, case-folded on Windows.
+String _norm(String path) {
+  var p = path.replaceAll('\\', '/');
+  while (p.endsWith('/')) {
+    p = p.substring(0, p.length - 1);
+  }
+  return Platform.isWindows ? p.toLowerCase() : p;
+}
+
+/// Whether [target] is the folder [shown] or inside it (`/`-separated paths).
+bool _within(String shown, String target) =>
+    shown.isEmpty || target == shown || target.startsWith('$shown/');
+
+/// Job ends after which files may have landed.
+const _landing = {
+  JobState.completed,
+  JobState.completedWithErrors,
+  JobState.failed,
+  JobState.cancelled,
+};
+
 // -- remote pane --------------------------------------------------------------------
 
 /// Where the remote pane is: the device's list of shares (`share == null`), or a folder
@@ -46,7 +144,7 @@ class RemoteLoc {
 }
 
 /// The remote pane's place, history, listing and selection.
-class RemotePane extends ChangeNotifier {
+class RemotePane extends ChangeNotifier with _Fresh {
   RemotePane(this.node, this.device);
   final NodeClient node;
   final String device;
@@ -74,6 +172,10 @@ class RemotePane extends ChangeNotifier {
 
   bool get canBack => _back.isNotEmpty;
   bool get canForward => _forward.isNotEmpty;
+
+  /// Results of a search stay as they are.
+  @override
+  bool get _canAuto => query == null;
 
   List<RemoteEntry> get scopedHits => [
     for (final h in hits ?? const <RemoteEntry>[])
@@ -165,6 +267,7 @@ class RemotePane extends ChangeNotifier {
       if (!identical(here, loc)) return;
       error = e is StateError ? e.message : '$e';
     }
+    if (!more) _read();
     notifyListeners();
   }
 
@@ -212,6 +315,7 @@ class RemotePane extends ChangeNotifier {
   }
 
   /// *Refresh* (F5): reads this folder again; the selection keeps what still exists.
+  @override
   Future<void> refresh() async {
     if (query != null) return search(query!);
     next = null;
@@ -256,7 +360,7 @@ bool _internal(String name) {
 }
 
 /// The local pane's place, history, listing and selection.
-class LocalPane extends ChangeNotifier {
+class LocalPane extends ChangeNotifier with _Fresh {
   LocalPane(this.node);
   final NodeClient node;
 
@@ -318,6 +422,7 @@ class LocalPane extends ChangeNotifier {
       if (!identical(here, loc)) return;
       error = e.osError?.message ?? e.message;
     }
+    _read();
     notifyListeners();
   }
 
@@ -366,6 +471,7 @@ class LocalPane extends ChangeNotifier {
 
   /// Re-reads the folder (*Refresh*, F5, or after a download finished into it); also
   /// the list of shared folders and the free space of the drives.
+  @override
   Future<void> refresh() async {
     shares = null;
     await load();
@@ -477,7 +583,172 @@ mixin _PaneActions<T extends StatefulWidget> on State<T> {
   LocalPane get _local;
   String? get _inbox;
 
+  /// The device's pane, if there is one now.
+  RemotePane? get _remoteNow;
+
+  /// Whether [side]'s pane is in the layout now (tab, split or not).
+  bool _shows(_Side side);
+
   String _err(Object e) => e is StateError ? e.message : '$e';
+
+  // -- keeping the listings fresh ----------------------------------------------------
+
+  AppState? _app;
+  AppLifecycleListener? _life;
+  bool _routeShown = true;
+
+  /// Last state and bytes of each job, to see it move and end.
+  final _seen = <String, (JobState, int)>{};
+
+  /// Files of a running job seen done, and when they were last asked for.
+  final _filesDone = <String, int>{};
+  final _polled = <String, DateTime>{};
+
+  /// Jobs made before the browser opened that ended before it saw them don't count.
+  final _since = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  /// The app is in front and no other page or dialog covers the browser.
+  bool get _foreground {
+    final life = WidgetsBinding.instance.lifecycleState;
+    return _routeShown && (life == null || life == AppLifecycleState.resumed);
+  }
+
+  bool _inView(_Side side) => _foreground && _shows(side);
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final shown = ModalRoute.of(context)?.isCurrent ?? true;
+    final back = shown && !_routeShown;
+    _routeShown = shown;
+    if (back) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _revisit());
+    }
+  }
+
+  /// Call once the panes exist: follows the transfers and the app coming back.
+  void _startWatching() {
+    _app = AppScope.of(context)..addListener(_onJobs);
+    _life = AppLifecycleListener(onResume: _revisit);
+    _onJobs();
+  }
+
+  @override
+  void dispose() {
+    _app?.removeListener(_onJobs);
+    _life?.dispose();
+    super.dispose();
+  }
+
+  /// The panes in view are shown again: read them if they're old or a transfer
+  /// changed them meanwhile.
+  void _revisit() {
+    if (!mounted || !_foreground) return;
+    final remote = _remoteNow;
+    if (remote != null && _shows(_Side.remote)) remote.revisit();
+    if (_shows(_Side.local)) _local.revisit();
+  }
+
+  void _onJobs() {
+    final app = _app;
+    if (!mounted || app == null) return;
+    for (final j in app.jobs.values) {
+      final prev = _seen[j.id];
+      _seen[j.id] = (j.state, j.bytesDone);
+      final ended =
+          _landing.contains(j.state) &&
+          (prev == null ? j.createdUnix >= _since : prev.$1.isActive);
+      if (ended) {
+        _filesDone.remove(j.id);
+        _polled.remove(j.id);
+        _landed(j);
+      } else if (j.state == JobState.inProgress &&
+          j.filesTotal > 1 &&
+          prev != null &&
+          prev.$2 != j.bytesDone) {
+        _poll(j);
+      }
+    }
+    _seen.removeWhere((id, _) => !app.jobs.containsKey(id));
+  }
+
+  /// While a job of several files runs into the folder shown: refresh when one
+  /// more of its files is done (complete and in place), asking at most every 2 s.
+  Future<void> _poll(JobView j) async {
+    if (!_lands(j)) return;
+    final now = DateTime.now();
+    final last = _polled[j.id];
+    if (last != null && now.difference(last) < const Duration(seconds: 2)) {
+      return;
+    }
+    _polled[j.id] = now;
+    final List<JobFile> files;
+    try {
+      files = await _app!.node.jobFiles(j.id);
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    final done = files.where((f) => f.state == FileState.done).length;
+    if (done > (_filesDone[j.id] ?? 0)) {
+      _filesDone[j.id] = done;
+      _landed(j);
+    }
+  }
+
+  /// Whether [j] writes into the folder one of the panes shows (or inside it).
+  bool _lands(JobView j) => _paneOf(j) != null;
+
+  _Fresh? _paneOf(JobView j) {
+    if (j.direction == Direction.outgoing) {
+      final remote = _remoteNow;
+      final d = j.destination;
+      if (remote == null || j.peer != remote.device || d is! ShareDestination) {
+        return null;
+      }
+      final here = remote.loc;
+      if (here.share?.id != d.shareId || !_within(here.path, d.path)) {
+        return null;
+      }
+      return remote;
+    }
+    final dir = _downloadDirs[j.id] ?? _incomingDir(j);
+    final here = _local.loc.dir;
+    if (dir == null || here == null || !_within(_norm(here), _norm(dir))) {
+      return null;
+    }
+    return _local;
+  }
+
+  /// Where an incoming job that isn't a download from here lands: the inbox, or a
+  /// folder in one of this device's shares.
+  String? _incomingDir(JobView j) => switch (j.destination) {
+    InboxDestination() => _inbox,
+    ShareDestination(:final shareId, :final path) => () {
+      final root = (_local.shares ?? const <OwnShare>[])
+          .where((x) => x.id == shareId)
+          .firstOrNull
+          ?.root;
+      if (root == null || path.isEmpty) return root;
+      return '$root/$path';
+    }(),
+  };
+
+  /// Files of [j] landed: the pane showing their folder reads it again, now if it
+  /// is in view, otherwise when it is shown again.
+  void _landed(JobView j) {
+    final pane = _paneOf(j);
+    if (pane == null) return;
+    final side = identical(pane, _local) ? _Side.local : _Side.remote;
+    pane.transferred(shown: _inView(side));
+  }
+
+  /// Remembers where download [id] goes; a short one may already be over.
+  void _downloading(String id, String to) {
+    _downloadDirs[id] = to;
+    final j = _app?.jobs[id];
+    if (j != null && _landing.contains(j.state)) _landed(j);
+  }
 
   /// Remote items into a local folder (`Download to This PC`).
   Future<void> _download(List<String> paths, String to) async {
@@ -485,7 +756,7 @@ mixin _PaneActions<T extends StatefulWidget> on State<T> {
     final share = _remote.loc.share;
     if (share == null || paths.isEmpty) return;
     try {
-      await s.node.download(_device, share.id, paths, to);
+      _downloading(await s.node.download(_device, share.id, paths, to), to);
       _remote.selected.clear();
       setState(() {});
     } catch (e) {
@@ -658,7 +929,15 @@ class _DeviceBrowserState extends State<DeviceBrowser>
     node.inboxDir().then((d) {
       if (mounted) setState(() => _inbox = d);
     });
+    _startWatching();
   }
+
+  @override
+  RemotePane? get _remoteNow => _remote;
+
+  @override
+  bool _shows(_Side side) =>
+      side == _Side.remote || _app?.layout.browseMode == BrowseMode.split;
 
   @override
   void didUpdateWidget(DeviceBrowser old) {
@@ -715,7 +994,10 @@ class _DeviceBrowserState extends State<DeviceBrowser>
     }
     try {
       for (final MapEntry(key: share, value: paths) in byShare.entries) {
-        await s.node.download(widget.device, share, paths, to);
+        _downloading(
+          await s.node.download(widget.device, share, paths, to),
+          to,
+        );
       }
       _remote.hitsSelected.clear();
       setState(() {});
@@ -992,6 +1274,7 @@ class _DeviceBrowserState extends State<DeviceBrowser>
           onSelectionChanged: (v) {
             s.layout.browseMode = v.first;
             if (v.first == BrowseMode.remote) _active = _Side.remote;
+            if (v.first == BrowseMode.split && _foreground) _local.revisit();
           },
         ),
       ],
@@ -2408,6 +2691,20 @@ class _PhoneBrowserState extends State<PhoneBrowser>
     node.inboxDir().then((d) {
       if (mounted) setState(() => _inboxDir = d);
     });
+    _startWatching();
+  }
+
+  @override
+  RemotePane? get _remoteNow => _remotePane;
+
+  @override
+  bool _shows(_Side side) => _tab == (side == _Side.local ? 0 : 1);
+
+  /// Shows tab [i] (0: this phone, 1: the device); its pane may need reading.
+  void _showTab(int i) {
+    if (_tab == i) return;
+    setState(() => _tab = i);
+    _revisit();
   }
 
   @override
@@ -2449,7 +2746,7 @@ class _PhoneBrowserState extends State<PhoneBrowser>
       onTap: () {
         Navigator.of(ctx).pop();
         widget.onDevice(d.id);
-        setState(() => _tab = 1);
+        _showTab(1);
       },
     );
     await showModalBottomSheet<void>(
@@ -2553,7 +2850,7 @@ class _PhoneBrowserState extends State<PhoneBrowser>
               Expanded(
                 child: InkWell(
                   key: Key(i == 0 ? 'tab-left' : 'tab-right'),
-                  onTap: () => setState(() => _tab = i),
+                  onTap: () => _showTab(i),
                   child: Padding(
                     padding: const EdgeInsets.only(top: 8, left: 4, right: 4),
                     child: Column(
