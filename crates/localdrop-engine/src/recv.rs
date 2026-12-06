@@ -255,8 +255,11 @@ struct Current {
     seg_hashes: Vec<[u8; 32]>,
     /// Segments that were there before this unit (resume).
     resumed: usize,
-    /// Segments covered by the last checkpoint.
+    /// Segments covered by the last checkpoint that is on disk.
     checkpointed: usize,
+    /// Checkpoints were handed to the [`Checkpointer`] (`checkpointed` is known only
+    /// after [`Writer::settle`]).
+    checkpoint_pending: bool,
     /// Segments the file has in total.
     total_segments: usize,
     fail: Option<FileFailReason>,
@@ -268,6 +271,8 @@ struct Writer {
     current: Option<Current>,
     /// Flushes and closes verified files while the unit goes on.
     syncer: Syncer,
+    /// Flushes segment checkpoints while the unit goes on.
+    checkpointer: Option<Checkpointer>,
     /// Folders known to exist.
     dirs_made: HashSet<PathBuf>,
     seg_len: u64,
@@ -277,6 +282,10 @@ struct Writer {
 
 impl Writer {
     fn new(plan: Arc<ReceivePlan>, unit: u32, seg_len: u64) -> Self {
+        let checkpointer = plan
+            .checkpoint
+            .is_some()
+            .then(|| Checkpointer::new(Arc::clone(&plan)));
         Self {
             plan,
             outcome: UnitOutcome {
@@ -285,6 +294,7 @@ impl Writer {
             },
             current: None,
             syncer: Syncer::new(),
+            checkpointer,
             dirs_made: HashSet::new(),
             seg_len,
             checkpointed: HashSet::new(),
@@ -320,6 +330,7 @@ impl Writer {
             seg_hashes: Vec::new(),
             resumed: 0,
             checkpointed: 0,
+            checkpoint_pending: false,
             total_segments: target.size.div_ceil(self.seg_len).max(1) as usize,
             fail: None,
         };
@@ -393,6 +404,12 @@ impl Writer {
         let more = cur.seg_hashes.len() < cur.total_segments;
         if cur.fail.is_none() && more {
             if let (Some(f), Some(temp), Some(cb)) = (&cur.file, &cur.temp, &self.plan.checkpoint) {
+                // On its own thread, so receiving goes on while the disk flushes.
+                if let (Some(cp), Ok(handle)) = (&self.checkpointer, f.try_clone()) {
+                    cp.push(cur.index, temp.clone(), cur.seg_hashes.clone(), handle);
+                    cur.checkpoint_pending = true;
+                    return;
+                }
                 match f.sync_data() {
                     Ok(()) => {
                         cb(cur.index, temp, &cur.seg_hashes);
@@ -408,10 +425,28 @@ impl Writer {
         }
     }
 
+    /// Waits for the file's checkpoints handed to the [`Checkpointer`]; a failed flush
+    /// fails the file.
+    fn settle(&mut self, cur: &mut Current) {
+        if !std::mem::take(&mut cur.checkpoint_pending) {
+            return;
+        }
+        let Some(cp) = &self.checkpointer else { return };
+        let (done, failed) = cp.wait(cur.index);
+        cur.checkpointed = cur.checkpointed.max(done);
+        if cur.checkpointed > 0 {
+            self.checkpointed.insert(cur.index);
+        }
+        if failed {
+            cur.fail.get_or_insert(FileFailReason::WriteError);
+        }
+    }
+
     fn entry_end(&mut self, t: EntryTrailer) {
         let Some(mut cur) = self.current.take() else {
             return;
         };
+        self.settle(&mut cur);
         // A resumed file's trailer covers the segments sent in this unit.
         if cur.fail.is_none() && content_hash(&cur.seg_hashes[cur.resumed..]) != t.content_hash {
             cur.fail = Some(FileFailReason::HashMismatch);
@@ -446,8 +481,14 @@ impl Writer {
     /// Flush all verified files, then rename them into place, then flush the folders
     /// (`docs/receiving.md#finalizing-a-unit-batched`).
     fn finish(&mut self) {
-        if let Some(cur) = self.current.take() {
+        if let Some(mut cur) = self.current.take() {
+            self.settle(&mut cur);
             drop_temp(cur.file, cur.temp.as_deref());
+        }
+        // No checkpoint may land after the unit is reported (it would bring a finished
+        // file back as partial).
+        if let Some(cp) = self.checkpointer.take() {
+            cp.finish();
         }
         let t0 = std::time::Instant::now();
         let synced = self.syncer.finish();
@@ -501,12 +542,16 @@ impl Writer {
     /// The stream broke: files with a checkpoint keep their temp file (resume); the
     /// others are deleted.
     fn abort(&mut self) {
-        if let Some(cur) = self.current.take() {
+        if let Some(mut cur) = self.current.take() {
+            self.settle(&mut cur);
             if cur.checkpointed > 0 {
                 drop(cur.file);
             } else {
                 drop_temp(cur.file, cur.temp.as_deref());
             }
+        }
+        if let Some(cp) = self.checkpointer.take() {
+            cp.finish();
         }
         for (index, temp, _) in self.syncer.finish() {
             if !self.checkpointed.contains(&index) {
@@ -620,6 +665,119 @@ fn set_times(f: &File, target: &TargetFile) {
             p.set_mode(p.mode() | (p.mode() & 0o444) >> 2);
             let _ = f.set_permissions(p);
         }
+    }
+}
+
+enum CheckpointMsg {
+    /// Flush the file, then record its verified segments.
+    Sync {
+        index: u32,
+        temp: PathBuf,
+        segments: Vec<[u8; 32]>,
+        file: File,
+    },
+    /// Answer once everything sent before is done.
+    Wait(std::sync::mpsc::Sender<()>),
+}
+
+/// Per file: segments checkpointed, and whether a flush failed.
+type CheckpointState = Arc<std::sync::Mutex<HashMap<u32, (usize, bool)>>>;
+
+/// A thread that flushes partly written files and records their checkpoints
+/// ([`Checkpoint`]), so that `fsync` every segment doesn't stop the stream. Of several
+/// waiting checkpoints of a file only the newest is written: it covers the others.
+struct Checkpointer {
+    tx: std::sync::mpsc::Sender<CheckpointMsg>,
+    worker: std::thread::JoinHandle<()>,
+    state: CheckpointState,
+}
+
+impl Checkpointer {
+    fn new(plan: Arc<ReceivePlan>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<CheckpointMsg>();
+        let state = CheckpointState::default();
+        let shared = Arc::clone(&state);
+        let worker = std::thread::spawn(move || {
+            while let Ok(first) = rx.recv() {
+                let mut syncs: Vec<(u32, PathBuf, Vec<[u8; 32]>, File)> = Vec::new();
+                let mut waiting = Vec::new();
+                for msg in std::iter::once(first).chain(rx.try_iter()) {
+                    match msg {
+                        CheckpointMsg::Sync {
+                            index,
+                            temp,
+                            segments,
+                            file,
+                        } => match syncs.iter_mut().find(|s| s.0 == index) {
+                            Some(s) => *s = (index, temp, segments, file),
+                            None => syncs.push((index, temp, segments, file)),
+                        },
+                        CheckpointMsg::Wait(reply) => waiting.push(reply),
+                    }
+                }
+                for (index, temp, segments, file) in syncs {
+                    let failed = shared
+                        .lock()
+                        .map_or(true, |s| s.get(&index).is_some_and(|e| e.1));
+                    if failed {
+                        continue;
+                    }
+                    let result = file.sync_data();
+                    drop(file);
+                    let ok = match result {
+                        Ok(()) => {
+                            if let Some(cb) = &plan.checkpoint {
+                                cb(index, &temp, &segments);
+                            }
+                            true
+                        }
+                        Err(err) => {
+                            tracing::warn!("flush failed: {err}");
+                            false
+                        }
+                    };
+                    if let Ok(mut s) = shared.lock() {
+                        let e = s.entry(index).or_insert((0, false));
+                        if ok {
+                            e.0 = e.0.max(segments.len());
+                        } else {
+                            e.1 = true;
+                        }
+                    }
+                }
+                for reply in waiting {
+                    let _ = reply.send(());
+                }
+            }
+        });
+        Self { tx, worker, state }
+    }
+
+    fn push(&self, index: u32, temp: PathBuf, segments: Vec<[u8; 32]>, file: File) {
+        let _ = self.tx.send(CheckpointMsg::Sync {
+            index,
+            temp,
+            segments,
+            file,
+        });
+    }
+
+    /// Waits for everything handed over so far; returns the file's checkpointed
+    /// segments and whether a flush failed.
+    fn wait(&self, index: u32) -> (usize, bool) {
+        let (reply, done) = std::sync::mpsc::channel();
+        if self.tx.send(CheckpointMsg::Wait(reply)).is_ok() {
+            let _ = done.recv();
+        }
+        self.state
+            .lock()
+            .map_or((0, true), |s| s.get(&index).copied().unwrap_or((0, false)))
+    }
+
+    /// Finishes the checkpoints handed over and stops the thread.
+    fn finish(self) {
+        drop(self.tx);
+        let _ = self.worker.join();
     }
 }
 

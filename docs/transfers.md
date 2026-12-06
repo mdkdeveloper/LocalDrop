@@ -53,8 +53,10 @@ one acknowledgement for hundreds of files.
 
 - There is **one outgoing queue per (this device → peer)** direction. A→B and B→A are
   independent and run at the same time (the link is full-duplex).
-- In each queue **exactly one unit is in flight**. Jobs are processed in FIFO order;
-  a job's units are sent in order.
+- In each queue **one unit is sent at a time**. Jobs are processed in FIFO order;
+  a job's units are sent in order. The next unit starts as soon as the previous one is
+  written out, without waiting for its `UnitDone`, so the receiver flushes and renames
+  one unit while the next one arrives; at most two units are unacknowledged.
 - A download from a peer's share is a job in the **peer's** outgoing queue to us.
 - Different peers are served in parallel (one in-flight unit per peer).
 - A job paused for a decision (accept policy `Ask`, conflict dialog) is skipped; the
@@ -148,7 +150,7 @@ disk read (blocking pool, 1 MiB chunks, read-ahead of next unit)
 
 - Reading runs on a dedicated blocking thread with two or more buffers in flight, so
   disk reads, hashing, encryption and sending overlap.
-- The next unit's first files are pre-opened/read ahead while the current unit finishes,
+- The next unit starts while the receiver still finalizes the previous one (see above),
   so there is no gap between units even with "one at a time".
 - No pre-scan hashing of the whole job: hashes are computed while sending and sent in
   segment and per-file trailers (see [Large files](#large-files-multi-gb)).
@@ -201,7 +203,8 @@ flow continuously, and after every segment the sender inserts a small
   10 GB file.
 - **Durable checkpoints.** After a segment is verified, the receiver flushes it to disk
   (`fdatasync` / `FlushFileBuffers` for that range) and records "segments 0..n verified"
-  in its job state. This also limits dirty page-cache build-up during long writes.
+  in its job state. The flush runs on its own thread, so the stream doesn't stop for it;
+  of several checkpoints of a file still waiting, only the newest is written. This also limits dirty page-cache build-up during long writes.
 - **Resume without re-reading.** After a disconnect, crash or pause, the receiver
   answers `JobAccept` with the next unverified segment; the sender seeks there. At most
   one segment (64 MiB) is lost, and the 10 GB prefix is not re-hashed.

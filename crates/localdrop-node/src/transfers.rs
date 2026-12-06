@@ -2,7 +2,9 @@
 //! (`docs/transfers.md#pair-queues`).
 //!
 //! **Outgoing**: jobs are offered in queue order, one offer at a time; accepted jobs are
-//! split into units and exactly one unit is in flight. A job the receiver holds
+//! split into units. One unit is sent at a time, but the next one starts as soon as the
+//! previous one is written out, while the receiver still finalizes it, so the link
+//! doesn't go quiet between units ([`UNITS_IN_FLIGHT`]). A job the receiver holds
 //! (`JobPending`) is skipped until it answers. Files whose segment hash failed are sent
 //! again as a new unit at the end of the job, up to [`MAX_ATTEMPTS`] times.
 //!
@@ -48,6 +50,9 @@ use crate::{NodeEvent, drop_cache, now_unix};
 
 /// How often receivers report progress (`Progress`, ~4 per second).
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// Units sent but not yet acknowledged with `UnitDone`, at most: one being sent and one
+/// the receiver is flushing and renaming into place.
+const UNITS_IN_FLIGHT: usize = 2;
 /// The receiver keeps at least max(1 GiB, 2 % of the volume) free
 /// (`docs/transfers.md#disk-and-file-system-checks-before-any-data-is-sent`).
 const SPACE_MARGIN_MIN: u64 = 1024 * 1024 * 1024;
@@ -408,7 +413,8 @@ struct Link {
     offered: Option<JobId>,
     held: HashSet<JobId>,
     out: HashMap<JobId, OutJob>,
-    in_flight: Option<InFlight>,
+    /// Oldest first; an entry leaves once it is both sent and acknowledged.
+    in_flight: Vec<InFlight>,
     // Incoming.
     offers: HashMap<JobId, Offer>,
     plans: Arc<Mutex<HashMap<JobId, Arc<ReceivePlan>>>>,
@@ -438,7 +444,7 @@ impl Link {
             offered: None,
             held: HashSet::new(),
             out: HashMap::new(),
-            in_flight: None,
+            in_flight: Vec::new(),
             offers: HashMap::new(),
             plans: Arc::default(),
             receiving: Vec::new(),
@@ -528,7 +534,7 @@ impl Link {
                 continue;
             }
             if let Some(o) = self.out.get(&head.id) {
-                if self.in_flight.is_none() && !o.units.is_empty() {
+                if self.can_start_unit() && !o.units.is_empty() {
                     if let Some(job) = self.job(&head.id) {
                         self.start_unit(&job);
                     }
@@ -565,6 +571,24 @@ impl Link {
         }
     }
 
+    /// Nothing is being sent now and there is room for another unacknowledged unit.
+    fn can_start_unit(&self) -> bool {
+        self.in_flight.len() < UNITS_IN_FLIGHT && self.in_flight.iter().all(|f| f.finished)
+    }
+
+    /// Cancels the units in flight that `which` picks.
+    fn cancel_units(&mut self, which: impl Fn(&InFlight) -> bool) {
+        self.in_flight.retain_mut(|f| {
+            if !which(f) {
+                return true;
+            }
+            if let Some(c) = f.cancel.take() {
+                let _ = c.send(());
+            }
+            false
+        });
+    }
+
     fn start_unit(&mut self, job: &Job) {
         let Some(o) = self.out.get_mut(&job.id) else {
             return;
@@ -592,7 +616,7 @@ impl Link {
             first_segment: unit.first_segment,
         };
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-        self.in_flight = Some(InFlight {
+        self.in_flight.push(InFlight {
             job: job.id,
             unit: unit.number,
             cancel: Some(cancel_tx),
@@ -693,14 +717,14 @@ impl Link {
     }
 
     fn unit_done(&mut self, id: JobId, unit: u32, ok: &[u32], failed: &[FailedFile]) {
-        if let Some(f) = &mut self.in_flight {
-            if f.job == id && f.unit == unit {
-                f.acked = true;
-                if f.finished {
-                    self.in_flight = None;
-                }
-            }
+        if let Some(f) = self
+            .in_flight
+            .iter_mut()
+            .find(|f| f.job == id && f.unit == unit)
+        {
+            f.acked = true;
         }
+        self.in_flight.retain(|f| !(f.acked && f.finished));
         let limits = self.limits;
         let Some(o) = self.out.get_mut(&id) else {
             return;
@@ -759,19 +783,20 @@ impl Link {
         unit: u32,
         result: Result<Vec<(u32, SkipReason)>>,
     ) -> Vec<(u32, SkipReason)> {
-        let mine = self
+        let Some(pos) = self
             .in_flight
-            .as_ref()
-            .is_some_and(|f| f.job == id && f.unit == unit);
-        if !mine {
+            .iter()
+            .position(|f| f.job == id && f.unit == unit)
+        else {
             return Vec::new(); // cancelled meanwhile
-        }
+        };
         match result {
             Ok(skipped) => {
-                let f = self.in_flight.as_mut().expect("checked");
+                let f = &mut self.in_flight[pos];
                 f.finished = true;
+                f.cancel = None;
                 if f.acked {
-                    self.in_flight = None;
+                    self.in_flight.remove(pos);
                 }
                 if let Some(o) = self.out.get_mut(&id) {
                     o.skipped.extend(skipped.iter().copied());
@@ -782,7 +807,7 @@ impl Link {
             }
             Err(e) => {
                 tracing::warn!(%id, unit, "sending failed: {e}");
-                self.in_flight = None;
+                self.in_flight.remove(pos);
                 Vec::new()
             }
         }
@@ -1631,7 +1656,7 @@ impl Link {
                 }
                 // With a unit of this job in flight its plan is still right (an accept
                 // that crossed it); otherwise plan from what the receiver says.
-                let busy = self.in_flight.as_ref().is_some_and(|f| f.job == job_id);
+                let busy = self.in_flight.iter().any(|f| f.job == job_id);
                 let ours = self
                     .job(&job_id)
                     .is_some_and(|j| j.direction == Direction::Outgoing && j.state.is_active());
@@ -1841,13 +1866,7 @@ impl Link {
         }
         self.held.remove(&id);
         self.out.remove(&id);
-        if self.in_flight.as_ref().is_some_and(|f| f.job == id) {
-            if let Some(f) = self.in_flight.take() {
-                if let Some(c) = f.cancel {
-                    let _ = c.send(());
-                }
-            }
-        }
+        self.cancel_units(|f| f.job == id);
         self.plans.lock().expect("poisoned").remove(&id);
         for r in &self.receiving {
             if r.job.get() == Some(&id) {
@@ -2048,11 +2067,7 @@ impl Link {
 
     /// The session ended: running jobs wait for the device to come back.
     fn on_exit(&mut self) {
-        if let Some(f) = self.in_flight.take() {
-            if let Some(c) = f.cancel {
-                let _ = c.send(());
-            }
-        }
+        self.cancel_units(|_| true);
         for r in &self.receiving {
             r.abort.abort();
         }

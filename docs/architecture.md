@@ -29,7 +29,7 @@ folder sync, delivery through a third device when the sender is offline.
 | **Share** | A whitelisted folder with an audience and permissions (browse / download / upload / delete). See [shares.md](shares.md). |
 | **Job** | One user action (drop, Share, download request): files and folders with a manifest. What the queue UI shows. |
 | **Unit** | What is sent at once: one large file (≥ 100 MiB) or a bundle of small files (~100 MiB). See [transfers.md](transfers.md). |
-| **Pair queue** | FIFO of jobs for one direction (this device → peer); one unit in flight. |
+| **Pair queue** | FIFO of jobs for one direction (this device → peer); one unit sent at a time, the next starts before the previous is acknowledged. |
 | **Deferred job** | A job in a pair queue whose peer is offline. See [deferred-send.md](deferred-send.md). |
 | **Backup set** | Old versions saved by `ReplaceWithBackup`, browsable and clearable locally. |
 | **Trusted network** | A network the user allowed discovery on. None by default; "trust every network" is an explicit setting. See [networks.md](networks.md). |

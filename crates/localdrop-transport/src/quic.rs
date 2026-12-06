@@ -28,6 +28,10 @@ const CONNECTION_WINDOW: u32 = 32 * 1024 * 1024;
 /// Keep-alive ping; with the idle timeout this notices a vanished peer in ~20 s.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+/// UDP socket buffers asked for (docs/transfers.md#performance). The OS defaults
+/// (64 KiB on Windows) overflow at LAN speed: dropped packets make congestion control
+/// back off, and the transfer goes in bursts and pauses.
+const SOCKET_BUFFER: usize = 8 * 1024 * 1024;
 
 type AllowFn = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
 
@@ -78,6 +82,29 @@ fn transport_config() -> TransportConfig {
     t
 }
 
+/// A UDP socket bound to `addr` with large send and receive buffers.
+fn udp_socket(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    // Some systems refuse a size above their limit (macOS: kern.ipc.maxsockbuf) instead
+    // of capping it: ask for less until one is taken.
+    let mut size = SOCKET_BUFFER;
+    while size >= 256 * 1024 && socket.set_recv_buffer_size(size).is_err() {
+        size /= 2;
+    }
+    let mut size = SOCKET_BUFFER;
+    while size >= 256 * 1024 && socket.set_send_buffer_size(size).is_err() {
+        size /= 2;
+    }
+    tracing::debug!(
+        recv = socket.recv_buffer_size().unwrap_or(0),
+        send = socket.send_buffer_size().unwrap_or(0),
+        "UDP socket buffers"
+    );
+    socket.bind(&addr.into())?;
+    Ok(socket.into())
+}
+
 fn tls_err(e: impl std::fmt::Display) -> Error {
     Error::Transport(format!("TLS setup: {e}"))
 }
@@ -121,7 +148,15 @@ impl Endpoint {
         ));
         client.transport_config(transport);
 
-        let mut inner = quinn::Endpoint::server(server, addr)?;
+        let socket = udp_socket(addr)?;
+        let runtime =
+            quinn::default_runtime().ok_or_else(|| Error::Transport("no async runtime".into()))?;
+        let mut inner = quinn::Endpoint::new(
+            quinn::EndpointConfig::default(),
+            Some(server),
+            socket,
+            runtime,
+        )?;
         inner.set_default_client_config(client);
         Ok(Self {
             inner,

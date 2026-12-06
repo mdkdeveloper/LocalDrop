@@ -21,6 +21,7 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "time"] }
 tracing.workspace = true
 serde.workspace = true
+socket2.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "time"] }
