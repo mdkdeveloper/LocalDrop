@@ -9,6 +9,9 @@ VERSION="$(sed -n 's/^version: *\([0-9.]*\).*/\1/p' "$APP/pubspec.yaml")"
 [ -n "$VERSION" ] || { echo "No version in app/pubspec.yaml" >&2; exit 1; }
 mkdir -p "$DIST"
 
+# rustup's default bin dir, for shells opened before Rust was installed.
+[ -d "$HOME/.cargo/bin" ] && case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) PATH="$HOME/.cargo/bin:$PATH" ;; esac
+
 need() {
   command -v "$1" >/dev/null 2>&1 || { echo "Needs $1 on PATH. $2" >&2; exit 1; }
 }
