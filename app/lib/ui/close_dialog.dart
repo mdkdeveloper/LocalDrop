@@ -8,19 +8,76 @@ typedef CloseChoice = ({CloseAction action, bool remember});
 
 /// `d-close`: closing the window asks whether to keep running in the tray or quit,
 /// with *Remember my choice* (changed later in Settings › General). `null`: Cancel.
-Future<CloseChoice?> showCloseDialog(
+/// With transfers going on [showBusyCloseDialog] asks instead.
+Future<CloseChoice?> showCloseDialog(BuildContext context) =>
+    showDialog<CloseChoice>(
+      context: context,
+      builder: (_) => const _CloseDialog(),
+    );
+
+/// Closing the window while it is set to ask or quit, with transfers running ([running]) or
+/// waiting their turn ([waiting]): Cancel (`null`), keep running in the tray, or quit.
+Future<CloseAction?> showBusyCloseDialog(
   BuildContext context, {
   required int running,
-}) => showDialog<CloseChoice>(
+  required int waiting,
+}) => showDialog<CloseAction>(
   context: context,
-  builder: (_) => _CloseDialog(running: running),
+  builder: (_) => _BusyCloseDialog(running: running, waiting: waiting),
 );
 
-class _CloseDialog extends StatefulWidget {
-  const _CloseDialog({required this.running});
+class _BusyCloseDialog extends StatelessWidget {
+  const _BusyCloseDialog({required this.running, required this.waiting});
 
-  /// Transfers going on now.
   final int running;
+  final int waiting;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final c = context.ld;
+    String count(int n, String one, String many) => '$n ${n == 1 ? one : many}';
+    final what = [
+      if (running > 0)
+        '${count(running, 'transfer is', 'transfers are')} in progress',
+      if (waiting > 0)
+        '${count(waiting, 'transfer is', 'transfers are')} scheduled',
+    ].join(' and ');
+    return AlertDialog(
+      title: Text(
+        running > 0 ? 'Transfers in progress' : 'Transfers scheduled',
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Text(
+          '$what. In the tray LocalDrop carries on with them. If you quit, '
+          'they stop and resume the next time LocalDrop starts.',
+          style: t.bodyMedium?.copyWith(color: c.mute),
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('busy-cancel'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          key: const Key('busy-tray'),
+          onPressed: () => Navigator.of(context).pop(CloseAction.tray),
+          child: const Text('Keep in tray'),
+        ),
+        FilledButton(
+          key: const Key('busy-quit'),
+          onPressed: () => Navigator.of(context).pop(CloseAction.quit),
+          child: const Text('Quit'),
+        ),
+      ],
+    );
+  }
+}
+
+class _CloseDialog extends StatefulWidget {
+  const _CloseDialog();
 
   @override
   State<_CloseDialog> createState() => _CloseDialogState();
@@ -34,8 +91,6 @@ class _CloseDialogState extends State<_CloseDialog> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final c = context.ld;
-    final n = widget.running;
-    final transfers = '$n transfer${n == 1 ? '' : 's'}';
     Widget option(CloseAction a, String title, String sub) => RadioListTile(
       key: Key('close-${a.name}'),
       value: a,
@@ -65,16 +120,12 @@ class _CloseDialogState extends State<_CloseDialog> {
                   option(
                     CloseAction.tray,
                     'Keep running in the tray',
-                    n > 0
-                        ? 'Files keep arriving · $transfers continue'
-                        : 'Files keep arriving',
+                    'Files keep arriving',
                   ),
                   option(
                     CloseAction.quit,
                     'Quit LocalDrop',
-                    n > 0
-                        ? 'Stops $transfers; they resume next time'
-                        : 'Queued files wait for the next start',
+                    'Queued files wait for the next start',
                   ),
                 ],
               ),

@@ -206,7 +206,7 @@ void main() {
         home: Builder(
           builder: (context) => TextButton(
             onPressed: () async =>
-                got = await showCloseDialog(context, running: 2),
+                got = await showCloseDialog(context),
             child: const Text('close'),
           ),
         ),
@@ -215,7 +215,6 @@ void main() {
     await tester.tap(find.text('close'));
     await tester.pumpAndSettle();
     expect(find.text('Close LocalDrop?'), findsOneWidget);
-    expect(find.textContaining('2 transfers continue'), findsOneWidget);
     await tester.tap(find.byKey(const Key('close-quit')));
     await tester.tap(find.byKey(const Key('close-remember')));
     await tester.pumpAndSettle();
@@ -230,5 +229,43 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(got, isNull);
+  });
+
+  testWidgets('busy close dialog: cancel, tray or quit', (tester) async {
+    CloseAction? got;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(Brightness.light),
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => got = await showBusyCloseDialog(
+              context,
+              running: 1,
+              waiting: 3,
+            ),
+            child: const Text('close'),
+          ),
+        ),
+      ),
+    );
+    for (final (key, want) in [
+      ('busy-cancel', null),
+      ('busy-tray', CloseAction.tray),
+      ('busy-quit', CloseAction.quit),
+    ]) {
+      got = CloseAction.ask;
+      await tester.tap(find.text('close'));
+      await tester.pumpAndSettle();
+      expect(find.text('Transfers in progress'), findsOneWidget);
+      expect(
+        find.textContaining(
+          '1 transfer is in progress and 3 transfers are scheduled',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(Key(key)));
+      await tester.pumpAndSettle();
+      expect(got, want);
+    }
   });
 }

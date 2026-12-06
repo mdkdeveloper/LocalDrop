@@ -95,17 +95,20 @@ class DesktopShell {
 
   /// The window's close button (`d-close`): ask, hide to the tray or quit, as
   /// Settings › General says. Not joined yet: nothing runs in the background, quit.
+  /// Set to ask or quit while transfers run or wait their turn: asks Cancel / tray /
+  /// quit instead.
   Future<void> _onClose() async {
     if (_quitting || _asking) return;
     if (!state.joined) return quit();
     var action = state.prefs.closeAction;
-    if (action == CloseAction.ask) {
+    final busy = state.runningCount + state.waitingCount > 0;
+    if (action == CloseAction.ask && !busy) {
       final context = appNavigatorKey.currentContext;
       if (context == null) return _toTray();
       _asking = true;
       final CloseChoice? choice;
       try {
-        choice = await showCloseDialog(context, running: state.runningCount);
+        choice = await showCloseDialog(context);
       } finally {
         _asking = false;
       }
@@ -114,6 +117,22 @@ class DesktopShell {
       if (choice.remember) {
         await state.setPrefs(state.prefs.copyWith(closeAction: action));
       }
+    } else if (action != CloseAction.tray && busy) {
+      final context = appNavigatorKey.currentContext;
+      if (context == null) return _toTray();
+      _asking = true;
+      final CloseAction? choice;
+      try {
+        choice = await showBusyCloseDialog(
+          context,
+          running: state.runningCount,
+          waiting: state.waitingCount,
+        );
+      } finally {
+        _asking = false;
+      }
+      if (choice == null) return;
+      action = choice;
     }
     action == CloseAction.quit ? await quit() : _toTray();
   }
