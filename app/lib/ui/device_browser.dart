@@ -2534,35 +2534,50 @@ class _PhoneBrowserState extends State<PhoneBrowser>
     final s = AppScope.of(context);
     final t = Theme.of(context).textTheme;
     final c = context.ld;
-    Widget tab(int i, Widget label, String sub) {
+    // [trailing] sits at the tab's right edge, outside the part that selects
+    // the tab, so it keeps its place whatever the label's length.
+    Widget tab(int i, Widget label, String sub, {Widget? trailing}) {
       final on = _tab == i;
       return Expanded(
-        child: InkWell(
-          key: Key(i == 0 ? 'tab-left' : 'tab-right'),
-          onTap: () => setState(() => _tab = i),
-          child: Container(
-            padding: const EdgeInsets.only(top: 8),
-            decoration: BoxDecoration(
-              border: Border(
-                bottom: BorderSide(
-                  color: on ? c.accent : Colors.transparent,
-                  width: 3,
-                ),
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: on ? c.accent : Colors.transparent,
+                width: 3,
               ),
             ),
-            child: Column(
-              children: [
-                DefaultTextStyle.merge(
-                  style: TextStyle(
-                    fontWeight: on ? FontWeight.w600 : FontWeight.w500,
-                    color: on ? null : c.mute,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  key: Key(i == 0 ? 'tab-left' : 'tab-right'),
+                  onTap: () => setState(() => _tab = i),
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 8, left: 4, right: 4),
+                    child: Column(
+                      children: [
+                        DefaultTextStyle.merge(
+                          style: TextStyle(
+                            fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+                            color: on ? null : c.mute,
+                          ),
+                          child: label,
+                        ),
+                        Text(
+                          sub,
+                          style: t.labelSmall?.copyWith(color: c.mute),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 6),
+                      ],
+                    ),
                   ),
-                  child: label,
                 ),
-                Text(sub, style: t.labelSmall?.copyWith(color: c.mute)),
-                const SizedBox(height: 6),
-              ],
-            ),
+              ),
+              ?trailing,
+            ],
           ),
         ),
       );
@@ -2611,17 +2626,41 @@ class _PhoneBrowserState extends State<PhoneBrowser>
                     Flexible(
                       child: Text(d.name, overflow: TextOverflow.ellipsis),
                     ),
-                    InkResponse(
-                      key: const Key('pick-device'),
-                      onTap: _pickDevice,
-                      child: Icon(Icons.arrow_drop_down, color: c.mute),
-                    ),
                   ],
                 ),
                 online
                     ? 'Right · online'
                     : 'Right · offline'
                           '${d.queuedJobs > 0 ? ' · ${d.queuedJobs} queued' : ''}',
+                trailing: Padding(
+                  padding: const EdgeInsets.fromLTRB(2, 4, 4, 4),
+                  child: Tooltip(
+                    message: 'Choose device',
+                    child: Material(
+                      color: c.accentSoft,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                        side: BorderSide(
+                          color: c.accent.withValues(alpha: 0.25),
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const Key('pick-device'),
+                        onTap: _pickDevice,
+                        child: SizedBox.square(
+                          dimension: 40,
+                          child: Icon(
+                            Icons.unfold_more,
+                            size: 22,
+                            color: c.accent,
+                            semanticLabel: 'Choose device',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
