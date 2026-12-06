@@ -57,8 +57,16 @@ class RustNode implements NodeClient {
     }
   }
 
+  /// Stops listening to the node's events. Not awaited: the cancel completes only
+  /// once the Rust side closes the stream, which happens when the node is dropped,
+  /// so awaiting it before [rs.LdNode.dispose] never returns.
+  void _dropEvents() {
+    unawaited(_sub?.cancel());
+    _sub = null;
+  }
+
   Future<void> _open() async {
-    await _sub?.cancel();
+    _dropEvents();
     _node?.dispose();
     _node = await _guard(
       () => rs.LdNode.open(home: home, defaultInbox: defaultInbox),
@@ -347,8 +355,7 @@ class RustNode implements NodeClient {
     await _guard(
       () => _n.leaveGroup(keepQueue: keepQueue, forgetDevices: forgetDevices),
     );
-    await _sub?.cancel();
-    _sub = null;
+    _dropEvents();
     _node?.dispose();
     _node = null;
   }
@@ -742,7 +749,7 @@ class RustNode implements NodeClient {
 
   @override
   Future<void> dispose() async {
-    await _sub?.cancel();
+    _dropEvents();
     final n = _node;
     if (n != null) {
       try {

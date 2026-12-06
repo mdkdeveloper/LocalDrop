@@ -137,6 +137,8 @@ class DesktopShell {
   /// *Quit*: stops the node (queues wait for the next start) and closes the app.
   Future<void> quit() async {
     _quitting = true;
+    // Gone from the screen at once; the cleanup below finishes out of sight.
+    _window.hide();
     _menuTimer?.cancel();
     await state.flushLayout();
     await _notes.dispose();
