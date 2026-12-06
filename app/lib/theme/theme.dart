@@ -28,6 +28,9 @@ abstract final class LdSize {
   static const double gutter = 16;
   static const double sidebarWidth = 264;
 
+  /// The collapsed sidebar: icons only.
+  static const double sidebarRailWidth = 64;
+
   /// Below this width the phone layout (bottom navigation) is used.
   static const double desktopBreakpoint = 840;
 }

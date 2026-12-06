@@ -64,6 +64,12 @@ abstract class NodeClient {
 
   Future<void> setAppPrefs(AppPrefs prefs);
 
+  /// How the views were left (sidebar, columns), as the app's own JSON; empty if never
+  /// saved. Kept by the node with the other settings.
+  Future<String> uiLayout();
+
+  Future<void> setUiLayout(String json);
+
   Future<void> jobAction(String id, JobAction action);
 
   Future<void> answerRequest(

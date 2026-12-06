@@ -192,7 +192,7 @@ def icon_box(kind, size, radius=0, fill=None, color="color/mute", glyph_frac=Non
 
 # ---------------------------------------------------------------- picking icons from context
 CTX = re.compile(r"^(Row|Tab|Cmd|Nav|Job|File|Hist|Target|Segment|Perm|Item|Toast|Note|Set|"
-                 r"Done|Action|Option|Panel tab|Conflict) / (.+)$")
+                 r"Done|Action|Option|Panel tab|Conflict|Rail) / (.+)$")
 CTX_NAMES = {"Device head", "Device", "From", "Offline note", "Drop hint", "Background hint",
              "Transfer bar", "Space", "Note", "Mode", "Banner", "Hint", "Add hint", "Found",
              "Key warning", "Fat", "Brand", "Drop zone", "Search", "Info", "Shared icon",
@@ -243,6 +243,10 @@ def pick(ctx_name, title, label, size):
     if cat == "Segment":
         return {"remote": "monitor", "split": "columns", "all": "transfers",
                 "outgoing": "upload", "incoming": "download"}.get(lab, "folder")
+    if cat == "Rail":   # collapsed sidebar: icon-only items
+        if lab in ("transfers", "settings"):
+            return {"transfers": "transfers", "settings": "sliders"}[lab]
+        return device_kind(lab) or "laptop"
     if cat == "Nav":
         if lab == "transfers":
             return "transfers"

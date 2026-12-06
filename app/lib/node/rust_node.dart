@@ -183,6 +183,7 @@ class RustNode implements NodeClient {
         untrustedNetwork: p.notifyUntrustedNetwork,
         deviceBack: p.notifyDeviceBack,
       ),
+      closeAction: CloseAction.values.byName(p.closeAction.name),
     );
   }
 
@@ -198,9 +199,17 @@ class RustNode implements NodeClient {
         notifyFailed: p.notify.failed,
         notifyUntrustedNetwork: p.notify.untrustedNetwork,
         notifyDeviceBack: p.notify.deviceBack,
+        closeAction: rs.CloseActionDto.values.byName(p.closeAction.name),
       ),
     ),
   );
+
+  @override
+  Future<String> uiLayout() async => _sync(() => _n.uiLayout());
+
+  @override
+  Future<void> setUiLayout(String json) async =>
+      _sync(() => _n.setUiLayout(layout: json));
 
   @override
   Future<DeviceFolders> deviceFolders(String device) async {

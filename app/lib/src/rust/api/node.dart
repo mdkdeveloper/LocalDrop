@@ -294,6 +294,8 @@ abstract class LdNode implements RustOpaqueInterface {
 
   void setShareDefaults({required ShareDefaultsDto d});
 
+  void setUiLayout({required String layout});
+
   Future<void> setVisible({required bool visible});
 
   ShareDefaultsDto shareDefaults();
@@ -313,6 +315,9 @@ abstract class LdNode implements RustOpaqueInterface {
   });
 
   Future<void> stop();
+
+  /// The app's saved view layout (JSON; empty if never saved).
+  String uiLayout();
 
   /// Changes a share's name, audience and settings (not its folder).
   void updateShare({
@@ -338,6 +343,7 @@ class AppPrefsDto {
   final bool notifyFailed;
   final bool notifyUntrustedNetwork;
   final bool notifyDeviceBack;
+  final CloseActionDto closeAction;
 
   const AppPrefsDto({
     required this.theme,
@@ -348,6 +354,7 @@ class AppPrefsDto {
     required this.notifyFailed,
     required this.notifyUntrustedNetwork,
     required this.notifyDeviceBack,
+    required this.closeAction,
   });
 
   @override
@@ -359,7 +366,8 @@ class AppPrefsDto {
       notifyFinished.hashCode ^
       notifyFailed.hashCode ^
       notifyUntrustedNetwork.hashCode ^
-      notifyDeviceBack.hashCode;
+      notifyDeviceBack.hashCode ^
+      closeAction.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -373,7 +381,8 @@ class AppPrefsDto {
           notifyFinished == other.notifyFinished &&
           notifyFailed == other.notifyFailed &&
           notifyUntrustedNetwork == other.notifyUntrustedNetwork &&
-          notifyDeviceBack == other.notifyDeviceBack;
+          notifyDeviceBack == other.notifyDeviceBack &&
+          closeAction == other.closeAction;
 }
 
 class BackupFileDto {
@@ -467,6 +476,9 @@ class ChangedFileDto {
           sizeBefore == other.sizeBefore &&
           sizeNow == other.sizeNow;
 }
+
+/// Desktop: what closing the window does.
+enum CloseActionDto { ask, tray, quit }
 
 enum ConflictModeDto {
   keepExisting,

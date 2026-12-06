@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../node/models.dart';
 import '../node/node_client.dart';
 import 'notifications.dart';
+import 'view_layout.dart';
 
 export 'notifications.dart';
 
@@ -119,6 +120,29 @@ class AppState extends ChangeNotifier {
   /// Accept policy for devices without their own.
   var defaultAccept = AcceptPolicy.autoAccept;
 
+  /// Desktop sidebar, browse mode and columns; saved with the node's settings.
+  final layout = ViewLayout();
+  Timer? _layoutSave;
+
+  void _saveLayout() {
+    if (group == null) return;
+    _layoutSave?.cancel();
+    // Dragging a column edge changes the layout many times a second.
+    _layoutSave = Timer(const Duration(milliseconds: 600), () {
+      final json = layout.toJson();
+      node.setUiLayout(json).catchError((Object _) {});
+    });
+  }
+
+  /// Saves a layout change still waiting for its timer (before quitting).
+  Future<void> flushLayout() async {
+    if (!(_layoutSave?.isActive ?? false)) return;
+    _layoutSave!.cancel();
+    try {
+      await node.setUiLayout(layout.toJson());
+    } catch (_) {}
+  }
+
   final _notifications = StreamController<AppNotification>.broadcast();
 
   /// System notifications to show, already filtered by [AppPrefs.notify].
@@ -193,6 +217,9 @@ class AppState extends ChangeNotifier {
     networks = await node.networks();
     networkSettings = await node.networkSettings();
     prefs = await node.appPrefs();
+    layout.removeListener(_saveLayout);
+    layout.load(await node.uiLayout());
+    layout.addListener(_saveLayout);
     defaultAccept = await node.defaultAccept();
     _sub = node.events.listen(apply);
     group = info;
@@ -673,9 +700,11 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _layoutSave?.cancel();
     _sub?.cancel();
     _notifications.close();
     theme.dispose();
+    layout.dispose();
     node.dispose();
     super.dispose();
   }

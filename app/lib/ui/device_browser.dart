@@ -1,11 +1,13 @@
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
 import '../node/models.dart';
 import '../node/node_client.dart';
+import '../state/view_layout.dart';
 import '../theme/theme.dart';
 import 'device_screen.dart' show DeviceScreen, SendButton;
 import 'devices_screen.dart' show DevicesScreen;
@@ -17,12 +19,7 @@ import 'settings_screen.dart' show openNetworksPage;
 import 'transfers_screen.dart' show TransferBar;
 import 'widgets.dart';
 
-/// How an online device's folders are shown on desktop: only its folders
-/// (`d-remote`), or this computer on the left and the device on the right (`d-split`).
-enum BrowseMode { remote, split }
-
-/// The mode last chosen; kept while the app runs, for every device.
-final browseMode = ValueNotifier(BrowseMode.split);
+export '../state/view_layout.dart' show BrowseMode;
 
 /// Which pane the copy bar's *Delete* and the keyboard act on.
 enum _Side { local, remote }
@@ -207,6 +204,22 @@ class RemotePane extends ChangeNotifier {
     open(RemoteLoc(share, cut < 0 ? '' : loc.path.substring(0, cut)));
   }
 
+  /// *Home*: the device's list of shared folders.
+  void home() {
+    if (loc.share == null) return;
+    open(const RemoteLoc.root());
+  }
+
+  /// *Refresh* (F5): reads this folder again; the selection keeps what still exists.
+  Future<void> refresh() async {
+    if (query != null) return search(query!);
+    next = null;
+    await load();
+    final names = {for (final e in entries ?? const <RemoteEntry>[]) e.path};
+    if (loc.share != null) selected.retainAll(names);
+    notifyListeners();
+  }
+
   void toggle(String path, bool on) {
     on ? selected.add(path) : selected.remove(path);
     notifyListeners();
@@ -344,8 +357,22 @@ class LocalPane extends ChangeNotifier {
     open(parent == dir ? const LocalLoc.root() : LocalLoc(parent));
   }
 
-  /// Re-reads the folder (after a download finished into it, say).
-  Future<void> refresh() => load();
+  /// *Home*: This PC's overview (drives, places, shared folders).
+  void home() {
+    if (loc.dir == null && !loc.sharesList) return;
+    open(const LocalLoc.root());
+  }
+
+  /// Re-reads the folder (*Refresh*, F5, or after a download finished into it); also
+  /// the list of shared folders and the free space of the drives.
+  Future<void> refresh() async {
+    shares = null;
+    await load();
+    selected.retainAll({
+      for (final e in entries ?? const <LocalEntry>[]) e.path,
+    });
+    notifyListeners();
+  }
 
   void toggle(String path, bool on) {
     on ? selected.add(path) : selected.remove(path);
@@ -600,6 +627,7 @@ class _DeviceBrowserState extends State<DeviceBrowser>
   @override
   String? _inbox;
   final _q = TextEditingController();
+  final _keys = FocusNode(debugLabel: 'device browser');
   bool _started = false;
 
   @override
@@ -628,6 +656,7 @@ class _DeviceBrowserState extends State<DeviceBrowser>
   @override
   void dispose() {
     _q.dispose();
+    _keys.dispose();
     _remote.dispose();
     _local.dispose();
     super.dispose();
@@ -840,14 +869,44 @@ class _DeviceBrowserState extends State<DeviceBrowser>
     );
   }
 
+  /// *Refresh* / F5: both panes read their folders again.
+  Future<void> _refresh() async {
+    final layout = AppScope.of(context).layout;
+    await Future.wait([
+      _remote.refresh(),
+      if (layout.browseMode == BrowseMode.split) _local.refresh(),
+    ]);
+  }
+
+  /// The Delete key: like the *Delete* button, on the selection of the device's pane
+  /// (with the same confirmation). This PC's files aren't deleted from here.
+  void _deleteKey() {
+    final split = AppScope.of(context).layout.browseMode == BrowseMode.split;
+    final share = _remote.loc.share;
+    if (_remote.query != null || (split && _active != _Side.remote)) return;
+    if (share == null || share.perms.delete == DeleteMode.deny) return;
+    if (_remote.selected.isEmpty) return;
+    _delete();
+  }
+
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: browseMode,
-    builder: (context, mode, _) => ListenableBuilder(
-      listenable: Listenable.merge([_remote, _local]),
-      builder: (context, _) => _layout(context, mode),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final layout = AppScope.of(context).layout;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.f5): _refresh,
+        const SingleActivator(LogicalKeyboardKey.delete): _deleteKey,
+      },
+      child: Focus(
+        focusNode: _keys,
+        autofocus: true,
+        child: ListenableBuilder(
+          listenable: Listenable.merge([layout, _remote, _local]),
+          builder: (context, _) => _layout(context, layout.browseMode),
+        ),
+      ),
+    );
+  }
 
   Widget _layout(BuildContext context, BrowseMode mode) {
     final s = AppScope.of(context);
@@ -858,8 +917,6 @@ class _DeviceBrowserState extends State<DeviceBrowser>
     final searching = _remote.query != null;
     final toolbar = Row(
       children: [
-        const SidebarToggle(),
-        const SizedBox(width: 8),
         if (split) ...[
           Text('This PC', style: t.titleMedium),
           Padding(
@@ -916,7 +973,7 @@ class _DeviceBrowserState extends State<DeviceBrowser>
           ],
           selected: {mode},
           onSelectionChanged: (v) {
-            browseMode.value = v.first;
+            s.layout.browseMode = v.first;
             if (v.first == BrowseMode.remote) _active = _Side.remote;
           },
         ),
@@ -928,6 +985,12 @@ class _DeviceBrowserState extends State<DeviceBrowser>
         pane: _remote,
         deviceName: name,
         draggable: split,
+        onRefresh: _refresh,
+        columns: ColumnsKey(
+          mode: mode,
+          remote: true,
+          sidebarCollapsed: s.layout.sidebarCollapsed,
+        ),
         onNewFolder: _newFolder,
         onUpload: _uploadPicked,
         onDropFiles: _send,
@@ -956,6 +1019,12 @@ class _DeviceBrowserState extends State<DeviceBrowser>
                           child: _LocalPaneView(
                             pane: _local,
                             inbox: _inbox,
+                            onRefresh: _refresh,
+                            columns: ColumnsKey(
+                              mode: mode,
+                              remote: false,
+                              sidebarCollapsed: s.layout.sidebarCollapsed,
+                            ),
                             onDrag: (d) {
                               final dir = _local.loc.dir;
                               if (d.fromRemote && dir != null) {
@@ -1023,6 +1092,8 @@ class _DeviceBrowserState extends State<DeviceBrowser>
     final active = _active == side;
     return Listener(
       onPointerDown: (_) {
+        // The panes take the keyboard (F5, Delete) from the search field.
+        if (!_keys.hasPrimaryFocus) _keys.requestFocus();
         if (_active != side) setState(() => _active = side);
       },
       child: Container(
@@ -1077,7 +1148,7 @@ class _DeviceBrowserState extends State<DeviceBrowser>
           ),
         ),
         Text(
-          'Drag between panes to copy · Delete follows the folder’s setting',
+          'Drag between panes to copy · Del deletes, as the folder’s setting says',
           style: t.bodySmall?.copyWith(color: c.mute),
         ),
         OutlinedButton.icon(
@@ -1192,13 +1263,15 @@ String _lastName(String path) {
 
 // -- pane views ---------------------------------------------------------------------
 
-/// Back, forward, up and the place, at the top of a pane.
+/// Back, forward, up, home, refresh and the place, at the top of a pane.
 class _PaneHead extends StatelessWidget {
   const _PaneHead({
     required this.crumbs,
     required this.onBack,
     required this.onForward,
     required this.onUp,
+    this.onHome,
+    this.onRefresh,
     this.actions = const [],
     this.compact = false,
   });
@@ -1206,6 +1279,12 @@ class _PaneHead extends StatelessWidget {
   final VoidCallback? onBack;
   final VoidCallback? onForward;
   final VoidCallback? onUp;
+
+  /// The device's top level: its shared folders, or This PC's overview.
+  final VoidCallback? onHome;
+
+  /// Reads the folders again (F5); `null` hides the button.
+  final VoidCallback? onRefresh;
   final List<Widget> actions;
 
   /// Phone path bar (`path_bar`): only *Up*.
@@ -1236,6 +1315,21 @@ class _PaneHead extends StatelessWidget {
             icon: const Icon(Icons.arrow_upward, size: 18),
             onPressed: onUp,
           ),
+          if (!compact) ...[
+            IconButton(
+              key: const Key('pane-home'),
+              tooltip: 'Home',
+              icon: const Icon(Icons.home_outlined, size: 18),
+              onPressed: onHome,
+            ),
+            if (onRefresh != null)
+              IconButton(
+                key: const Key('pane-refresh'),
+                tooltip: 'Refresh (F5)',
+                icon: const Icon(Icons.refresh, size: 18),
+                onPressed: onRefresh,
+              ),
+          ],
           const SizedBox(width: 4),
           Expanded(
             child: Text.rich(
@@ -1350,56 +1444,203 @@ class _Row extends StatelessWidget {
   }
 }
 
-/// Detail columns of the file lists (`d-split`, `d-remote-folder`: Size, Type,
-/// Modified); narrow panes drop Type, then Modified.
-enum _Col {
-  size('Size', 84),
-  type('Type', 124),
-  modified('Modified', 116);
+/// The detail columns of one file list as shown: which, how wide, and where the
+/// choice is kept (`d-columns`: right-click the titles, drag their edges).
+class _Columns {
+  _Columns(
+    this.shown,
+    this.widths, {
+    this.key,
+    this.layout,
+    this.deviceName = '',
+  });
 
-  const _Col(this.title, this.width);
-  final String title;
-  final double width;
+  /// Shown columns; *Name* is always there and takes the rest of the row.
+  final List<FileColumn> shown;
 
-  /// None on a phone: size and date go under the name (`files-remote`).
-  static List<_Col> fitting(double width) => width >= 520
-      ? values
-      : width >= 400
-      ? const [size, modified]
-      : const [];
+  /// Their widths as drawn (a narrow pane squeezes them, the saved widths stay).
+  final List<double> widths;
+
+  /// Where the layout is saved; `null` on phones (fixed columns, no menu).
+  final ColumnsKey? key;
+  final ViewLayout? layout;
+  final String deviceName;
+
+  /// The title row; desktop keeps it with every column hidden, for the menu.
+  bool get header => shown.isNotEmpty || key != null;
+
+  static _Columns of(
+    BuildContext context,
+    ColumnsKey? key,
+    double paneWidth,
+    String deviceName,
+  ) {
+    if (key == null) {
+      final shown = const ColumnPrefs().shown(paneWidth);
+      return _Columns(shown, [for (final c in shown) c.width]);
+    }
+    final layout = AppScope.of(context).layout;
+    final prefs = layout.columns(key);
+    final shown = prefs.shown(paneWidth);
+    var widths = [for (final c in shown) prefs.widthOf(c)];
+    // Name keeps at least 140 px (row padding, checkbox and icon, chevron aside).
+    final room = paneWidth - 16 - 70 - 18 - 140;
+    final sum = widths.fold(0.0, (a, w) => a + w);
+    if (sum > room && sum > 0) {
+      final k = (room / sum).clamp(0.0, 1.0);
+      widths = [for (final w in widths) w * k];
+    }
+    return _Columns(
+      shown,
+      widths,
+      key: key,
+      layout: layout,
+      deviceName: deviceName,
+    );
+  }
+
+  /// Drags the left edge of column [i] by [dx]: right makes it narrower.
+  void resize(int i, double dx) {
+    final key = this.key, layout = this.layout;
+    if (key == null || layout == null) return;
+    layout.setColumns(
+      key,
+      layout.columns(key).withWidth(shown[i], widths[i] - dx),
+    );
+  }
+
+  void toggle(FileColumn c) {
+    final key = this.key, layout = this.layout;
+    if (key == null || layout == null) return;
+    final on = shown.contains(c);
+    layout.setColumns(
+      key,
+      layout.columns(key).withVisible([
+        for (final x in shown)
+          if (x != c) x,
+        if (!on) c,
+      ]),
+    );
+  }
 }
 
-/// The column titles above a file list.
+/// The column titles above a file list. With [columns] (desktop) their edges drag to
+/// change the widths and a right click opens the columns menu (`d-columns`).
 class _HeaderRow extends StatelessWidget {
-  const _HeaderRow(this.cols);
+  const _HeaderRow(this.cols) : columns = null;
 
   /// Title and width of each detail column.
   final List<(String, double)> cols;
+  final _Columns? columns;
 
-  _HeaderRow.of(List<_Col> cols)
-    : this([for (final c in cols) (c.title, c.width)]);
+  _HeaderRow.of(_Columns c)
+    : cols = [for (final (i, col) in c.shown.indexed) (col.title, c.widths[i])],
+      columns = c;
+
+  Future<void> _menu(BuildContext context, Offset at) async {
+    final cols = columns!;
+    final key = cols.key!;
+    final t = Theme.of(context).textTheme;
+    final picked = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(at.dx, at.dy, at.dx, at.dy),
+      items: [
+        PopupMenuItem(
+          enabled: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Columns',
+                style: t.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              Text(key.describe(cols.deviceName), style: t.bodySmall),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(),
+        const CheckedPopupMenuItem(
+          enabled: false,
+          checked: true,
+          child: Text('Name'),
+        ),
+        for (final c in FileColumn.values)
+          CheckedPopupMenuItem(
+            key: Key('column-${c.name}'),
+            value: c.name,
+            checked: cols.shown.contains(c),
+            child: Text(c.title),
+          ),
+        const PopupMenuDivider(),
+        const PopupMenuItem(
+          key: Key('columns-reset'),
+          value: 'reset',
+          child: Text('Reset widths and columns'),
+        ),
+      ],
+    );
+    if (picked == null) return;
+    if (picked == 'reset') {
+      cols.layout?.resetColumns(key);
+    } else {
+      cols.toggle(FileColumn.values.byName(picked));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final c = context.ld;
     final style = Theme.of(context).textTheme.labelSmall
-        ?.copyWith(color: context.ld.mute, fontWeight: FontWeight.w600);
-    return Padding(
+        ?.copyWith(color: c.mute, fontWeight: FontWeight.w600);
+    final cols = columns;
+    final resizable = cols?.key != null;
+    Widget grip(int i) => MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      child: GestureDetector(
+        key: Key('column-grip-${cols!.shown[i].name}'),
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragUpdate: (d) => cols.resize(i, d.delta.dx),
+        child: SizedBox(
+          width: 12,
+          height: 20,
+          child: Center(child: Container(width: 1, height: 14, color: c.line)),
+        ),
+      ),
+    );
+    final row = Padding(
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
       child: Row(
         children: [
           const SizedBox(width: 70),
           Expanded(child: Text('Name', style: style)),
-          for (final (title, width) in cols)
+          for (final (i, (title, width)) in this.cols.indexed)
             SizedBox(
               width: width,
-              child: Padding(
-                padding: const EdgeInsets.only(left: 12),
-                child: Text(title, style: style),
+              child: Row(
+                children: [
+                  if (resizable) grip(i) else const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: style,
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                    ),
+                  ),
+                ],
               ),
             ),
           const SizedBox(width: 18),
         ],
       ),
+    );
+    if (!resizable) return row;
+    return GestureDetector(
+      key: const Key('columns-header'),
+      behavior: HitTestBehavior.opaque,
+      onSecondaryTapUp: (d) => _menu(context, d.globalPosition),
+      child: row,
     );
   }
 }
@@ -1470,20 +1711,20 @@ Widget _detailLine(
 
 /// The cells of one row for the columns shown.
 List<(String, double)> _cellsFor(
-  List<_Col> cols, {
+  _Columns cols, {
   required String name,
   required bool dir,
   required int size,
   required DateTime? modified,
 }) => [
-  for (final col in cols)
+  for (final (i, col) in cols.shown.indexed)
     (
       switch (col) {
-        _Col.size => dir ? '—' : formatBytes(size),
-        _Col.type => _typeOf(name, dir: dir),
-        _Col.modified => _formatDay(modified),
+        FileColumn.size => dir ? '—' : formatBytes(size),
+        FileColumn.type => _typeOf(name, dir: dir),
+        FileColumn.modified => _formatDay(modified),
       },
-      col.width,
+      cols.widths[i],
     ),
 ];
 
@@ -1556,11 +1797,19 @@ class _RemotePaneView extends StatelessWidget {
     required this.onUpload,
     required this.onDropFiles,
     required this.onDrag,
+    this.onRefresh,
+    this.columns,
     this.compact = false,
   });
   final RemotePane pane;
   final String deviceName;
   final bool draggable;
+
+  /// Desktop: *Refresh* in the head (both panes).
+  final VoidCallback? onRefresh;
+
+  /// Desktop: whose saved columns the file list uses; `null` on phones.
+  final ColumnsKey? columns;
 
   /// The right tab on phones: a path bar with *Up* only.
   final bool compact;
@@ -1606,6 +1855,8 @@ class _RemotePaneView extends StatelessWidget {
                 onBack: pane.canBack ? pane.back : null,
                 onForward: pane.canForward ? pane.forward : null,
                 onUp: share == null ? null : pane.up,
+                onHome: share == null ? null : pane.home,
+                onRefresh: onRefresh,
                 compact: compact,
                 actions: [
                   if (share != null && share.perms.upload) ...[
@@ -1681,7 +1932,7 @@ class _RemotePaneView extends StatelessWidget {
               if (!narrow)
                 _HeaderRow([
                   if (table) ('Your access', 300 - 12),
-                  ('Modified', _Col.modified.width),
+                  ('Modified', FileColumn.modified.width),
                 ]),
               _Row(
                 key: const Key('remote-inbox'),
@@ -1710,7 +1961,7 @@ class _RemotePaneView extends StatelessWidget {
                         ),
                       )
                     : null,
-                cells: narrow ? null : [('—', _Col.modified.width)],
+                cells: narrow ? null : [('—', FileColumn.modified.width)],
               ),
               for (final sh in shares)
                 _Row(
@@ -1725,7 +1976,9 @@ class _RemotePaneView extends StatelessWidget {
                           child: PermChips(sh.perms),
                         ),
                   trailing: table ? access(PermChips(sh.perms)) : null,
-                  cells: narrow ? null : [(modified(sh), _Col.modified.width)],
+                  cells: narrow
+                      ? null
+                      : [(modified(sh), FileColumn.modified.width)],
                   onOpen: sh.perms.browse
                       ? () => pane.open(RemoteLoc(sh, ''))
                       : null,
@@ -1763,7 +2016,7 @@ class _RemotePaneView extends StatelessWidget {
         share,
         entries,
         selectable,
-        _Col.fitting(box.maxWidth),
+        _Columns.of(context, columns, box.maxWidth, deviceName),
       ),
     );
   }
@@ -1773,12 +2026,12 @@ class _RemotePaneView extends StatelessWidget {
     RemoteShare share,
     List<RemoteEntry> entries,
     bool selectable,
-    List<_Col> cols,
+    _Columns cols,
   ) {
     final c = context.ld;
     return ListView(
       children: [
-        if (cols.isNotEmpty) _HeaderRow.of(cols),
+        if (cols.header) _HeaderRow.of(cols),
         for (final e in entries)
           _draggable(
             enabled: draggable && share.perms.download,
@@ -1794,7 +2047,7 @@ class _RemotePaneView extends StatelessWidget {
               },
               accent: e.kind == EntryKind.dir,
               title: e.name,
-              subtitle: cols.isEmpty
+              subtitle: cols.shown.isEmpty
                   ? _detailLine(
                       context,
                       dir: e.kind == EntryKind.dir,
@@ -1835,11 +2088,15 @@ class _LocalPaneView extends StatelessWidget {
     required this.pane,
     required this.inbox,
     required this.onDrag,
+    this.onRefresh,
+    this.columns,
     this.phone = false,
   });
   final LocalPane pane;
   final String? inbox;
   final void Function(PaneDrag) onDrag;
+  final VoidCallback? onRefresh;
+  final ColumnsKey? columns;
 
   /// The left tab on phones (`files-local`): no dragging, *This phone*, *Storage*.
   final bool phone;
@@ -1871,6 +2128,8 @@ class _LocalPaneView extends StatelessWidget {
             onBack: pane.canBack ? pane.back : null,
             onForward: pane.canForward ? pane.forward : null,
             onUp: dir == null && !pane.loc.sharesList ? null : pane.up,
+            onHome: dir == null && !pane.loc.sharesList ? null : pane.home,
+            onRefresh: onRefresh,
             compact: phone,
           ),
           Divider(height: 1, color: c.line),
@@ -2013,10 +2272,10 @@ class _LocalPaneView extends StatelessWidget {
     }
     return LayoutBuilder(
       builder: (context, box) {
-        final cols = _Col.fitting(box.maxWidth);
+        final cols = _Columns.of(context, columns, box.maxWidth, 'This PC');
         return ListView(
           children: [
-            if (cols.isNotEmpty) _HeaderRow.of(cols),
+            if (cols.header) _HeaderRow.of(cols),
             for (final e in entries)
               _draggable(
                 enabled: !phone,
@@ -2030,7 +2289,7 @@ class _LocalPaneView extends StatelessWidget {
                       : Icons.description_outlined,
                   accent: e.isDir,
                   title: e.name,
-                  subtitle: cols.isEmpty
+                  subtitle: cols.shown.isEmpty
                       ? _detailLine(
                           context,
                           dir: e.isDir,

@@ -707,7 +707,58 @@ def side_item(label, active=False, lead="icon", trailing=None, sub=None, to=None
     return link(r, to) if to else r
 
 
-def sidebar(active, disc=True):
+def side_collapse(collapsed, to=None):
+    """The sidebar's own show / hide button: collapses it to an icon rail and back."""
+    glyph = F("Glyph", R(4, 12, DARK, 1, name="Side"), R(8, 12, SURF, 1, name="Main"),
+              layout="horizontal", gap=1, sizingH="hug", sizingV="hug", padding=1,
+              cornerRadius=3, strokes=[DARK], strokeWeight=1.5)
+    b = F("Collapse sidebar" if not collapsed else "Expand sidebar", glyph,
+          layout="horizontal", mainAlign="center", crossAlign="center", w=28, h=28,
+          sizingH="fixed", sizingV="fixed", cornerRadius=7)
+    return link(b, to) if to else b
+
+
+def rail_item(lead, active=False, badge=None, to=None, name="Item"):
+    kids = [lead] + ([F("Badge", chip(badge, True), layout="horizontal", sizingH="hug",
+                        sizingV="hug", absolute=True)] if badge else [])
+    if badge:
+        kids[-1]["xy"] = (26, -2)
+    r = F(f"Rail / {name}", *kids, layout="horizontal", mainAlign="center",
+          crossAlign="center", w=44, h=44, sizingH="fixed", sizingV="fixed", cornerRadius=10,
+          fills=[BLOCK] if active else [])
+    return link(r, to) if to else r
+
+
+def sidebar_rail(active, disc=True, toggle_to=None):
+    """Collapsed sidebar: icons only, same items, same links, a narrower bar."""
+    idle = active == "transfers-empty"
+    if idle:
+        active = "transfers"
+    av = lambda on: F("Avatar", R(28, 28, BLOCK, 14), status_dot(on),  # noqa: E731
+                      layout="horizontal", gap=-8, crossAlign="max", sizingH="hug",
+                      sizingV="hug")
+    devs = [] if disc == "empty" else [
+        rail_item(av(bool(disc)), active == "laptop", to="d-remote", name="Dmytro's Laptop"),
+        rail_item(av(bool(disc)), active == "desk", to="d-remote-empty", name="Desk PC"),
+        R(24, 1, LINE, name="Sep"),
+        rail_item(av(False), active == "ipad", None if idle else "3", "d-offline", "iPad"),
+        rail_item(av(False), name="Work MacBook")]
+    return col(
+        "Sidebar", row("Brand", icon(28, 8, DARK), sizingH="hug"),
+        side_collapse(True, toggle_to),
+        R(24, 1, LINE, name="Sep"), *devs,
+        F("Fill", layout="vertical", sizingH="fill", sizingV="fill"),
+        rail_item(icon(20, 6, DARK if active == "transfers" else BLOCK),
+                  active == "transfers", None if disc == "empty" or idle else "2",
+                  "d-transfers", "Transfers"),
+        rail_item(icon(20, 6, DARK if active == "settings" else BLOCK), active == "settings",
+                  to="d-general", name="Settings"),
+        gap=8, pad=[16, 10, 16, 10], crossAlign="center", sizingH="fixed", sizingV="fill",
+        w=64, fills=[SURF], strokes=[LINE], strokeWeight=1, strokeAlign="inside",
+    )
+
+
+def sidebar(active, disc=True, toggle_to="d-split"):
     idle = active == "transfers-empty"   # nothing queued anywhere
     if idle:
         active = "transfers"
@@ -719,7 +770,7 @@ def sidebar(active, disc=True):
         "Sidebar",
         row("Brand", icon(28, 8, DARK), col("Text", T("LocalDrop", 15, "Bold"),
                                             T("home · 3fa2-91c0", 12, color=MUTE), gap=0),
-            pad=[4, 6, 12, 6]),
+            side_collapse(False, toggle_to), pad=[4, 6, 12, 6]),
         *(([T("DEVICES", 11, "Semi Bold", MUTE, letterSpacing=0.6),
             side_item("Searching on Home…", True, lead=icon(28, 14, BLOCK),
                       sub="No devices yet")]) if disc == "empty" else
@@ -780,24 +831,19 @@ def off_state(title, body, button_to, phone=False):
                cornerRadius=16)
 
 
-def side_toggle(on):
-    """Shows / hides the device sidebar (two view states)."""
-    glyph = F("Glyph", R(5, 14, DARK if on else FAINT, 1, name="Side"),
-              R(9, 14, SURF, 1, name="Main"), layout="horizontal", gap=1, sizingH="hug",
-              sizingV="hug", padding=1, cornerRadius=3, strokes=[DARK if on else FAINT],
-              strokeWeight=1.5)
-    return F("Sidebar toggle", glyph, layout="horizontal", mainAlign="center",
-             crossAlign="center", w=32, h=32, sizingH="fixed", sizingV="fixed", cornerRadius=8,
-             fills=[BLOCK] if on else [SURF], strokes=[LINE], strokeWeight=1)
-
-
-def window(name, side, main, disc=True):
-    title = row("Title bar", R(12, 12, FAINT, 6, name="Close"), R(12, 12, FAINT, 6, name="Min"),
+def window(name, side, main, disc=True, collapsed=False, toggle_to=None):
+    close = link(R(12, 12, FAINT, 6, name="Close"), "d-close")
+    title = row("Title bar", close, R(12, 12, FAINT, 6, name="Min"),
                 R(12, 12, FAINT, 6, name="Max"), spacer(), T("LocalDrop", 12, "Medium", MUTE),
                 spacer(), R(52, 12, BG, name="Balance"), gap=8, pad=[10, 14, 10, 14],
                 fills=[BLOCK])
-    body = row("Body", *( [sidebar(side, disc)] if side else []), main, gap=0, align="min",
-               sizingV="fill")
+    if not side:
+        bar = []
+    elif collapsed:
+        bar = [sidebar_rail(side, disc, toggle_to or "d-split-side")]
+    else:
+        bar = [sidebar(side, disc, toggle_to or "d-split")]
+    body = row("Body", *bar, main, gap=0, align="min", sizingV="fill")
     return F(name, title, body, w=DESK[0], h=DESK[1], layout="vertical", gap=0, fills=[BG],
              clip=True, cornerRadius=12, strokes=[LINE], strokeWeight=1)
 
@@ -848,11 +894,16 @@ def crumbs(*parts):
     return row("Breadcrumb", *kids, gap=6, sizingH="hug")
 
 
-def nav_btns():
-    b = lambda s: F(f"Nav / {s}", T(s, 15, "Medium", MUTE), layout="horizontal",  # noqa: E731
-                    mainAlign="center", crossAlign="center", w=28, h=28, sizingH="fixed",
-                    sizingV="fixed", cornerRadius=7, strokes=[LINE], strokeWeight=1)
-    return row("History", b("‹"), b("›"), b("↑"), gap=4, sizingH="hug")
+def nav_btns(home_to=None, back_to=None):
+    """Back, forward, up, home (the device's top level: its shared folders, or This PC)
+    and refresh (F5: re-reads this folder on both sides)."""
+    def b(s, label, to=None):
+        n = F(f"Nav / {label}", T(s, 15, "Medium", MUTE), layout="horizontal",
+              mainAlign="center", crossAlign="center", w=28, h=28, sizingH="fixed",
+              sizingV="fixed", cornerRadius=7, strokes=[LINE], strokeWeight=1)
+        return link(n, to) if to else n
+    return row("History", b("‹", "Back", back_to), b("›", "Forward"), b("↑", "Up"),
+               b("⌂", "Home", home_to), b("↻", "Refresh"), gap=4, sizingH="hug")
 
 
 def search(w=170):
@@ -876,12 +927,16 @@ def frow(name, cells=(), widths=(), checked=None, lead=None, sub=None, header=Fa
     if bar is not None:
         texts.append(progress(bar))
     name_kids = ([] if header else [lead or icon(24, 6)]) + [col("Text", *texts, gap=4)]
+    grip = lambda: R(1, 14, LINE, name="Resize")  # noqa: E731  drag to change a column's width
+    if header:
+        name_kids += [spacer(), grip()]
     kids.append(row("Name", *name_kids, gap=10))
     for i, (c, w) in enumerate(zip(cells, widths)):
         cell = c if isinstance(c, dict) else T(c, 12 if header else 13,
                                                 "Semi Bold" if header else "Regular", MUTE)
-        kids.append(F(f"Cell {i}", cell, layout="horizontal", sizingH="fixed", sizingV="hug",
-                      w=w, gap=4))
+        extra = [spacer(), grip()] if header and i < len(cells) - 1 else []
+        kids.append(F(f"Cell {i}", cell, *extra, layout="horizontal", sizingH="fixed",
+                      sizingV="hug", crossAlign="center", w=w, gap=4))
     if trailing:
         kids.append(T(trailing, 14, "Medium", FAINT))
     return row(f"Row / {name}", *kids, gap=14, pad=[9, pad_x, 9, pad_x],
@@ -944,7 +999,7 @@ def d_remote(name="Desktop / 01 Browse — remote only"):
                    T("Windows · Online · shares 3 folders with you", 13, color=MUTE), gap=2),
                link(button("Send files…", primary=False, small=True), "d-send"),
                gap=14)
-    toolbar = row("Toolbar", side_toggle(True), nav_btns(), crumbs("Dmytro's Laptop"), spacer(),
+    toolbar = row("Toolbar", nav_btns("d-remote"), crumbs("Dmytro's Laptop"), spacer(),
                   disc_pill(), link(search(), "d-search"),
                   seg("Remote", "Split", active=0), gap=12)
     actions = row("Actions", T("Only folders this device shares with you are listed.", 13,
@@ -1007,28 +1062,29 @@ def d_split(side=False):
             ("VID_0003.mp4", ("812 MB", "MP4 video", "14 Mar"), False),
             ("notes.txt", ("2 KB", "Text", "15 Mar"), False),
         ]) for x in ([divider(0 if i == 1 else 48)] if i else []) + [
-            frow(n, (c[0], c[2]) if side else c, w, header=chk is None,
-                 checked=chk, trailing="›" if c[1] == "Folder" else None)]],
+            link(frow(n, (c[0], c[2]) if side else c, w, header=chk is None,
+                      checked=chk, trailing="›" if c[1] == "Folder" else None),
+                 "d-columns" if chk is None else None)]],
     ], "6 items · 2 selected · 7.9 MB", active=True)
 
-    toolbar = row("Toolbar", link(side_toggle(side), "d-split" if side else "d-split-side"),
+    toolbar = row("Toolbar",
                   *([] if side else [T("This PC", 15, "Semi Bold"), T("⇄", 15, "Medium", MUTE),
                                      T("Dmytro's Laptop", 15, "Semi Bold")]), spacer(),
                   disc_pill(), search(120 if side else 170),
                   seg("Remote", "Split", active=1), gap=10)
     actions = row("Copy bar", button("‹  Download to This PC", small=True),
-                  *([] if side else [T("Drag between panes to copy · Delete follows the "
-                                       "folder's setting", 12, color=MUTE)]),
+                  *([] if side else [T("Drag between panes to copy · Del deletes, as the "
+                                       "folder's setting says", 12, color=MUTE)]),
                   button("Send to Dmytro's Laptop  ›", primary=False, small=True),
                   link(button("Delete", primary=False, small=True), "d-delete"),
                   gap=12, mainAlign="center")
     return window("Desktop / 31 Browse — split view, sidebar shown" if side else
-                  "Desktop / 02 Browse — split view, sidebar hidden",
-                  "laptop" if side else None, main_area(
+                  "Desktop / 02 Browse — split view, sidebar collapsed",
+                  "laptop", main_area(
         toolbar,
         row("Panes", left, right, gap=12, align="min", sizingV="fill"),
         actions, transfer_bar(), gap=14,
-    ))
+    ), collapsed=not side)
 
 
 def d_offline():
@@ -1067,7 +1123,7 @@ def d_offline():
                    gap=8, sizingH="hug"),
                gap=10, pad=24, crossAlign="center", cornerRadius=14, strokes=[FAINT],
                strokeWeight=1.5)
-    toolbar = row("Toolbar", side_toggle(True), nav_btns(), crumbs("iPad"), spacer(), disc_pill(),
+    toolbar = row("Toolbar", nav_btns(), crumbs("iPad"), spacer(), disc_pill(),
                   search(),
                   seg("Remote", "Split", active=0), gap=12)
     return window("Desktop / 03 Device offline — send queue", "ipad", main_area(
@@ -1234,7 +1290,7 @@ def d_transfers(name="Desktop / 06 Transfers"):
         done_row("Screenshots", "To Desk PC · 36 files · 08:40", "Done"),
         done_row("old-build.iso", "To Work MacBook · cancelled at 41%", "Cancelled"),
     )
-    toolbar = row("Toolbar", side_toggle(True), T("Transfers", 22, "Bold"),
+    toolbar = row("Toolbar", T("Transfers", 22, "Bold"),
                   T("2 active · 4 waiting", 13, color=MUTE), spacer(),
                   disc_pill(), seg("All", "Outgoing", "Incoming", active=0, links={}),
                   button("Pause all", primary=False, small=True), gap=12)
@@ -1314,7 +1370,7 @@ OFF_TEXT = ("This PC isn't looking for your devices and they can't find it. Queu
 
 
 def d_disc_off():
-    toolbar = row("Toolbar", side_toggle(True), nav_btns(), crumbs("Dmytro's Laptop"),
+    toolbar = row("Toolbar", nav_btns(), crumbs("Dmytro's Laptop"),
                   spacer(), disc_pill(False), search(), seg("Remote", "Split", active=0),
                   gap=12)
     paused = row("Transfer bar", icon(28, 8), col("Text", T("Transfers paused", 13,
@@ -1391,7 +1447,7 @@ def d_net_menu():
 
 def d_new_net():
     """A network that isn't trusted: discovery stays off; ask once whether to trust it."""
-    toolbar = row("Toolbar", side_toggle(True), nav_btns(), crumbs("Dmytro's Laptop"),
+    toolbar = row("Toolbar", nav_btns(), crumbs("Dmytro's Laptop"),
                   spacer(), disc_pill(True, net="no trusted network"), search(),
                   seg("Remote", "Split", active=0), gap=12)
     ask = col(
@@ -1569,7 +1625,7 @@ def d_general():
     )
     startup = scard(
         srow("Launch at login", None, toggle(True)),
-        srow("Keep running in the tray", "Needed to deliver queued files", toggle(True)),
+        srow("When closing the window", "Ask, keep in the tray or quit", link(select_box("Ask"), "d-close")),
         srow("Listening port", "Discovery: mDNS + broadcast (47473)", select_box("Auto")),
         srow("Theme", None, select_box("System")),
     )
@@ -1849,7 +1905,7 @@ def d_looking():
             align="min", gap=8),
         link(T("Connect by address…", 13, "Semi Bold", name="Connect by address"), "d-connect"),
         gap=22, pad=32, sizingH="fixed", w=560, fills=[SURF], cornerRadius=16)
-    toolbar = row("Toolbar", side_toggle(True), T("LocalDrop", 15, "Semi Bold"), spacer(),
+    toolbar = row("Toolbar", T("LocalDrop", 15, "Semi Bold"), spacer(),
                   disc_pill(), search(), seg("Remote", "Split", active=0), gap=12)
     return window("Desktop / 17 Looking for devices", "none", main_area(
         toolbar, fill_v("Top"), row("Center", card_, mainAlign="center"),
@@ -2438,7 +2494,7 @@ def d_remote_folder():
         divider(48),
         frow("notes.txt", ("2 KB", "Text", "15 Mar"), w, checked=False),
     )
-    toolbar = row("Toolbar", side_toggle(True), link(nav_btns(), "d-remote"),
+    toolbar = row("Toolbar", nav_btns("d-remote", "d-remote"),
                   link(crumbs("Dmytro's Laptop", "Photos", "Camera"), "d-remote"), spacer(),
                   disc_pill(), search(110), seg("Remote", "Split", active=0), gap=10)
     access = row("Access", T("Your access in Photos:", 12, color=MUTE),
@@ -2764,7 +2820,7 @@ def d_search():
                  link(T("×", 14, "Medium", MUTE, name="Clear"), "d-remote"), gap=8,
                  pad=[7, 10, 7, 10], sizingH="fixed", w=240, fills=[SURF], strokes=[DARK],
                  strokeWeight=1.5, cornerRadius=8)
-    toolbar = row("Toolbar", side_toggle(True), nav_btns(), crumbs("Dmytro's Laptop"), spacer(),
+    toolbar = row("Toolbar", nav_btns("d-remote"), crumbs("Dmytro's Laptop"), spacer(),
                   disc_pill(), field_, seg("Remote", "Split", active=0), gap=10)
     head = row("Head", col("Text", T("4 results for “invoice”", 20, "Bold"),
                            T("In folders shared with you · names only", 13, color=MUTE),
@@ -2954,7 +3010,7 @@ def centered(box, w=480):
 
 
 def d_empty_transfers():
-    toolbar = row("Toolbar", side_toggle(True), T("Transfers", 22, "Bold"),
+    toolbar = row("Toolbar", T("Transfers", 22, "Bold"),
                   T("Nothing in progress", 13, color=MUTE), spacer(), disc_pill(),
                   seg("All", "Outgoing", "Incoming", active=0, links={}), gap=12)
     box = empty_state(
@@ -2998,7 +3054,7 @@ def d_remote_empty():
     head = row("Device head", avatar(True), col("Text", T("Desk PC", 22, "Bold"),
                T("Linux · Online · shares no folders with you", 13, color=MUTE), gap=2),
                link(button("Send files…", primary=False, small=True), "d-send"), gap=14)
-    toolbar = row("Toolbar", side_toggle(True), nav_btns(), crumbs("Desk PC"), spacer(),
+    toolbar = row("Toolbar", nav_btns("d-remote-empty"), crumbs("Desk PC"), spacer(),
                   disc_pill(), search(), seg("Remote", "Split", active=0), gap=12)
     box = empty_state("Desk PC doesn't share any folders with this PC",
                       "You can still send files to its Inbox. To browse its files, add a "
@@ -3231,6 +3287,56 @@ def p_low_space():
         nav="Transfers")
 
 
+def d_close():
+    """Closing the window: keep running in the tray or quit (remembered on request)."""
+    dlg = dialog_box(
+        T("Close LocalDrop?", 20, "Bold"),
+        T("In the tray LocalDrop keeps receiving files and delivers your queues. If you quit, "
+          "nothing is sent or received until you open it again.", 14, color=MUTE, wrap=True),
+        card(list_row("Keep running in the tray", "Files keep arriving · 2 transfers continue",
+                      lead=radio(True), pad_x=16),
+             divider(52),
+             list_row("Quit LocalDrop", "Stops the 2 transfers; they resume next time",
+                      lead=radio(False), pad_x=16)),
+        row("Remember", checkbox(False), T("Remember my choice", 14, "Medium"), spacer(),
+            T("Change it in Settings › General", 12, color=MUTE), gap=10),
+        row("Actions", spacer(), link(button("Cancel", primary=False), "back"),
+            link(button("Close window"), "d-tray"), gap=10), w=520)
+    return modal(d_remote(), "Desktop / 42 Close the window", dlg)
+
+
+def check_item(label, on, locked=False):
+    box = checkbox(on)
+    kids = [box, T(label, 13, "Medium", FAINT if locked else INK)]
+    if locked:
+        kids += [spacer(), T("Always", 11, color=FAINT)]
+    return row(f"Item / {label}", *kids, gap=10, pad=[7, 12, 7, 12], cornerRadius=6)
+
+
+def d_columns():
+    """Right-click a column header: show / hide columns; drag the dividers for widths."""
+    menu = menu_box(
+        col("Menu head", T("Columns", 13, "Semi Bold"),
+            T("Saved for Split · Dmytro's Laptop · sidebar shown", 11, color=MUTE), gap=1,
+            pad=[6, 12, 6, 12]),
+        menu_sep(),
+        check_item("Name", True, locked=True), check_item("Size", True),
+        check_item("Type", False), check_item("Modified", True),
+        menu_sep(),
+        menu_item("Reset widths and columns", "Back to this view's defaults", to="back"),
+        w=310)
+    win = d_split(side=True)
+    win["name"] = "Desktop / 43 Columns — show, hide, resize"
+    pop = F("Popover", menu, layout="vertical", sizingH="hug", sizingV="hug", absolute=True)
+    pop["xy"] = (880, 236)
+    tip = F("Width tip", T("Size · 80 px  ⟷", 11, "Semi Bold", SURF), layout="horizontal",
+            sizingH="hug", sizingV="hug", padding=[4, 8, 4, 8], cornerRadius=6, fills=[DARK],
+            absolute=True)
+    tip["xy"] = (1060, 196)
+    win["kids"] += [pop, tip]
+    return win
+
+
 SCREENS = {
     "d-join": (d_join, 99),
     "d-remote": (d_remote, 100),
@@ -3312,6 +3418,8 @@ SCREENS = {
     "d-job-menu": (d_job_menu, 138),
     "d-mirror": (d_mirror, 139),
     "d-low-space": (d_low_space, 140),
+    "d-close": (d_close, 141),
+    "d-columns": (d_columns, 142),
     "empty-transfers": (p_empty_transfers, 38),
     "empty-folders": (p_empty_folders, 39),
     "files-root-empty": (p_files_root_empty, 40),

@@ -649,6 +649,9 @@ class BackupSet {
 /// `ThemeMode` in localdrop-node's settings.
 enum ThemePref { system, light, dark }
 
+/// Desktop: what closing the window does (`d-close`, Settings › General).
+enum CloseAction { ask, tray, quit }
+
 /// Which system notifications to show (`NotifyPrefs`).
 class NotifyPrefs {
   const NotifyPrefs({
@@ -694,6 +697,7 @@ class AppPrefs {
     this.launchAtLogin = false,
     this.runInBackground = true,
     this.notify = const NotifyPrefs(),
+    this.closeAction = CloseAction.ask,
   });
 
   final ThemePref theme;
@@ -706,16 +710,21 @@ class AppPrefs {
   final bool runInBackground;
   final NotifyPrefs notify;
 
+  /// Desktop: ask, keep running in the tray, or quit when the window is closed.
+  final CloseAction closeAction;
+
   AppPrefs copyWith({
     ThemePref? theme,
     bool? launchAtLogin,
     bool? runInBackground,
     NotifyPrefs? notify,
+    CloseAction? closeAction,
   }) => AppPrefs(
     theme: theme ?? this.theme,
     launchAtLogin: launchAtLogin ?? this.launchAtLogin,
     runInBackground: runInBackground ?? this.runInBackground,
     notify: notify ?? this.notify,
+    closeAction: closeAction ?? this.closeAction,
   );
 }
 

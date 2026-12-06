@@ -411,6 +411,14 @@ class FakeNode implements NodeClient {
   @override
   Future<void> setAppPrefs(AppPrefs prefs) async => _prefs = prefs;
 
+  String _uiLayout = '';
+
+  @override
+  Future<String> uiLayout() async => _uiLayout;
+
+  @override
+  Future<void> setUiLayout(String json) async => _uiLayout = json;
+
   @override
   Future<DeviceFolders> deviceFolders(String device) async =>
       _folders[device] ?? const DeviceFolders();

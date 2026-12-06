@@ -50,8 +50,8 @@ pub use localdrop_protocol::{DeleteMode, EntryKind, FileFailReason, ShareInfo, S
 pub use localdrop_store::{Direction, JobState};
 use localdrop_store::{Job, SourceStorage, Store};
 pub use settings::{
-    AppPrefs, DeviceFolders, NetworkSelection, NotifyPrefs, OnNewNetwork, PeerShares, SecretStore,
-    Settings, StateDir, ThemeMode,
+    AppPrefs, CloseAction, DeviceFolders, NetworkSelection, NotifyPrefs, OnNewNetwork, PeerShares,
+    SecretStore, Settings, StateDir, ThemeMode,
 };
 use tokio::sync::mpsc;
 
@@ -426,6 +426,21 @@ impl Node {
     /// Saves the app's settings.
     pub fn set_app_prefs(&self, prefs: settings::AppPrefs) -> Result<()> {
         self.update_settings(|s| s.app = prefs)
+    }
+
+    /// How the app's views were left, as the app saved it (empty: never saved).
+    pub fn ui_layout(&self) -> String {
+        self.shared
+            .settings
+            .lock()
+            .expect("poisoned")
+            .ui_layout
+            .clone()
+    }
+
+    /// Keeps the app's view layout (opaque to the node).
+    pub fn set_ui_layout(&self, layout: String) -> Result<()> {
+        self.update_settings(|s| s.ui_layout = layout)
     }
 
     // -- Group --------------------------------------------------------------------------

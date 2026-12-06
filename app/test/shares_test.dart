@@ -175,7 +175,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('local-shared')), findsNothing);
       expect(find.text('IMG_0001.jpg'), findsOneWidget);
-      browseMode.value = BrowseMode.split;
     },
   );
 
@@ -188,7 +187,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Work laptop').first);
     await tester.pumpAndSettle();
-    browseMode.value = BrowseMode.remote;
+    state.layout.browseMode = BrowseMode.remote;
     await tester.pumpAndSettle();
     expect(find.text('Your access'), findsOneWidget);
 
@@ -239,15 +238,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('pisa.jpg'), findsOneWidget);
 
-    // The sidebar hides and comes back.
+    // The sidebar collapses to icons and comes back.
     expect(find.text('Transfers'), findsWidgets);
     await tester.tap(find.byKey(const Key('sidebar-toggle')));
     await tester.pumpAndSettle();
     expect(find.text('Living room PC'), findsNothing);
+    expect(find.byTooltip('Transfers'), findsOneWidget);
     await tester.tap(find.byKey(const Key('sidebar-toggle')));
     await tester.pumpAndSettle();
     expect(find.text('Living room PC'), findsOneWidget);
-    browseMode.value = BrowseMode.split;
+    // Let the layout save run.
+    await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('backups: restore keeps the set, delete removes it', (

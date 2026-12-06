@@ -37,9 +37,9 @@ bool FlutterWindow::OnCreate() {
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
-        if (call.method_name() == "setCloseToTray") {
-          const auto* on = std::get_if<bool>(call.arguments());
-          close_to_tray_ = on != nullptr && *on;
+        if (call.method_name() == "setCloseMode") {
+          const auto* mode = std::get_if<int32_t>(call.arguments());
+          close_mode_ = mode != nullptr ? *mode : 0;
           result->Success();
         } else {
           result->NotImplemented();
@@ -87,11 +87,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_CLOSE:
-      if (close_to_tray_) {
+      if (close_mode_ == 1) {
         ::ShowWindow(hwnd, SW_HIDE);
         if (window_channel_) {
           window_channel_->InvokeMethod("hiddenToTray", nullptr);
         }
+        return 0;
+      }
+      if (close_mode_ == 2 && window_channel_) {
+        // Dart asks (or quits) and hides the window itself.
+        window_channel_->InvokeMethod("closeRequested", nullptr);
         return 0;
       }
       break;

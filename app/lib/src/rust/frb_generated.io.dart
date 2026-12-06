@@ -116,6 +116,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChangedFileDto dco_decode_changed_file_dto(dynamic raw);
 
   @protected
+  CloseActionDto dco_decode_close_action_dto(dynamic raw);
+
+  @protected
   ConflictModeDto dco_decode_conflict_mode_dto(dynamic raw);
 
   @protected
@@ -456,6 +459,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChangedFileDto sse_decode_changed_file_dto(SseDeserializer deserializer);
+
+  @protected
+  CloseActionDto sse_decode_close_action_dto(SseDeserializer deserializer);
 
   @protected
   ConflictModeDto sse_decode_conflict_mode_dto(SseDeserializer deserializer);
@@ -852,6 +858,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_changed_file_dto(
     ChangedFileDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_close_action_dto(
+    CloseActionDto self,
     SseSerializer serializer,
   );
 
