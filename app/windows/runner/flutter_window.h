@@ -35,6 +35,13 @@ class FlutterWindow : public Win32Window {
   // asks whether to stay in the tray or quit.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
   int32_t close_mode_ = 0;
+
+  // The last size and position, kept in HKCU\Software\LocalDrop: restored before the
+  // first frame, saved shortly after every move, resize, maximize or restore (Quit
+  // ends the process with exit(), so saving on close would be skipped).
+  void RestorePlacement();
+  void SavePlacement();
+  bool start_maximized_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
