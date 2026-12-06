@@ -255,15 +255,35 @@ class StartupSection extends StatelessWidget {
             value: p.launchAtLogin,
             onChanged: (v) => s.setPrefs(p.copyWith(launchAtLogin: v)),
           ),
-        if (caps.background)
+        if (caps.background && phone)
           SwitchListTile(
             key: const Key('run-in-background'),
-            title: Text(
-              phone ? 'Run in background' : 'Keep running in the tray',
-            ),
+            title: const Text('Run in background'),
             subtitle: const Text('Needed to send queued files'),
             value: p.runInBackground,
             onChanged: (v) => s.setPrefs(p.copyWith(runInBackground: v)),
+          ),
+        // `d-general`: what the window's close button does (`d-close` asks).
+        if (caps.background && !phone)
+          ListTile(
+            key: const Key('close-action'),
+            title: const Text('When closing the window'),
+            subtitle: const Text(
+              'In the tray, queued files keep going out and files keep arriving',
+            ),
+            trailing: DropdownButton<CloseAction>(
+              value: p.closeAction,
+              underline: const SizedBox.shrink(),
+              onChanged: (v) => s.setPrefs(p.copyWith(closeAction: v)),
+              items: const [
+                DropdownMenuItem(value: CloseAction.ask, child: Text('Ask')),
+                DropdownMenuItem(
+                  value: CloseAction.tray,
+                  child: Text('Keep in tray'),
+                ),
+                DropdownMenuItem(value: CloseAction.quit, child: Text('Quit')),
+              ],
+            ),
           ),
         if (caps.permissions)
           ListTile(

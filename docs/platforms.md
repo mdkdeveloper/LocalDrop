@@ -101,11 +101,15 @@ opens the window, a right click the menu (on Linux the panel keeps clicks and al
 opens the menu; GNOME shows the icon only with the AppIndicator extension). The menu is rebuilt at most once a second, and
 only when its lines change.
 
-Closing the window hides it only when the device has joined and **Run in background** is
-on; otherwise it quits. On Windows the runner handles `WM_CLOSE` itself (channel
-`localdrop/window`, `setCloseToTray`) because the window plugin's close event does not
-reach Dart there; the first time, a notification says LocalDrop is still running. *Quit*
-in the tray closes the node (5 s at most) and exits.
+Closing the window does what **When closing the window** (Settings › General) says:
+*Ask* (the default) shows `d-close` — keep running in the tray or quit, with *Remember my
+choice*, which saves the answer to that setting — *Keep in tray* hides the window, *Quit*
+quits. Before joining it always quits. On Windows the runner handles `WM_CLOSE` itself
+(channel `localdrop/window`, `setCloseMode`: 0 close, 1 hide, 2 hand it to Dart as
+`closeRequested`) because the window plugin's close event does not reach Dart there; the
+first time the window goes to the tray, a notification says LocalDrop is still running.
+*Quit* in the tray closes the node (5 s at most) and exits. **Run in background** is the
+phone's setting (the Android foreground service).
 
 **Start at login** registers the app with `--hidden` (`launch_at_startup`: the `Run` key
 on Windows, an autostart `.desktop` file on Linux, `SMAppService` on macOS 13+). With

@@ -30,10 +30,11 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
-  // "localdrop/window": Dart turns closing into hiding (LocalDrop keeps running in
-  // the tray) with setCloseToTray; the runner reports hiddenToTray when it did.
+  // "localdrop/window": setCloseMode tells what closing does: 0 close, 1 hide to
+  // the tray (reported as hiddenToTray), 2 hand it to Dart (closeRequested), which
+  // asks whether to stay in the tray or quit.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
-  bool close_to_tray_ = false;
+  int32_t close_mode_ = 0;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

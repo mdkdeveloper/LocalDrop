@@ -105,6 +105,13 @@ pub enum ThemeModeDto {
     Dark,
 }
 
+/// Desktop: what closing the window does.
+pub enum CloseActionDto {
+    Ask,
+    Tray,
+    Quit,
+}
+
 /// Settings of the app kept in the node's settings file (theme, startup, notifications).
 pub struct AppPrefsDto {
     pub theme: ThemeModeDto,
@@ -115,6 +122,7 @@ pub struct AppPrefsDto {
     pub notify_failed: bool,
     pub notify_untrusted_network: bool,
     pub notify_device_back: bool,
+    pub close_action: CloseActionDto,
 }
 
 impl From<ln::AppPrefs> for AppPrefsDto {
@@ -132,6 +140,11 @@ impl From<ln::AppPrefs> for AppPrefsDto {
             notify_failed: p.notify.failed,
             notify_untrusted_network: p.notify.untrusted_network,
             notify_device_back: p.notify.device_back,
+            close_action: match p.close_action {
+                ln::CloseAction::Ask => CloseActionDto::Ask,
+                ln::CloseAction::Tray => CloseActionDto::Tray,
+                ln::CloseAction::Quit => CloseActionDto::Quit,
+            },
         }
     }
 }
@@ -152,6 +165,11 @@ impl From<AppPrefsDto> for ln::AppPrefs {
                 failed: p.notify_failed,
                 untrusted_network: p.notify_untrusted_network,
                 device_back: p.notify_device_back,
+            },
+            close_action: match p.close_action {
+                CloseActionDto::Ask => ln::CloseAction::Ask,
+                CloseActionDto::Tray => ln::CloseAction::Tray,
+                CloseActionDto::Quit => ln::CloseAction::Quit,
             },
         }
     }
@@ -1753,6 +1771,17 @@ impl LdNode {
     #[frb(sync)]
     pub fn set_app_prefs(&self, prefs: AppPrefsDto) -> Result<()> {
         Ok(self.node.set_app_prefs(prefs.into())?)
+    }
+
+    /// The app's saved view layout (JSON; empty if never saved).
+    #[frb(sync)]
+    pub fn ui_layout(&self) -> String {
+        self.node.ui_layout()
+    }
+
+    #[frb(sync)]
+    pub fn set_ui_layout(&self, layout: String) -> Result<()> {
+        Ok(self.node.set_ui_layout(layout)?)
     }
 
     #[frb(sync)]

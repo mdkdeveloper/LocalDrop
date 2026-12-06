@@ -124,6 +124,18 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// Desktop: what closing the window does (`d-close`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CloseAction {
+    /// Ask every time, with *Remember my choice*.
+    #[default]
+    Ask,
+    /// Hide the window; LocalDrop keeps running in the tray / menu bar.
+    Tray,
+    /// Quit LocalDrop.
+    Quit,
+}
+
 /// Which system notifications the app shows (`notifs`, `d-tray`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
@@ -169,6 +181,9 @@ pub struct AppPrefs {
     /// System notifications.
     #[serde(default)]
     pub notify: NotifyPrefs,
+    /// Desktop: what closing the window does.
+    #[serde(default)]
+    pub close_action: CloseAction,
 }
 
 fn yes() -> bool {
@@ -182,6 +197,7 @@ impl Default for AppPrefs {
             launch_at_login: false,
             run_in_background: true,
             notify: NotifyPrefs::default(),
+            close_action: CloseAction::Ask,
         }
     }
 }
@@ -230,6 +246,10 @@ pub struct Settings {
     /// Other devices' shares from the last connection (send ahead into shares).
     #[serde(default)]
     pub peer_shares: Vec<PeerShares>,
+    /// How the app's views were left (sidebar, columns), as the app's own JSON. The
+    /// node only keeps it.
+    #[serde(default)]
+    pub ui_layout: String,
 }
 
 impl Settings {
@@ -251,6 +271,7 @@ impl Settings {
             app: AppPrefs::default(),
             shares: localdrop_fs::ShareConfig::default(),
             peer_shares: Vec::new(),
+            ui_layout: String::new(),
         }
     }
 

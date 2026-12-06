@@ -46,7 +46,6 @@ class _TransfersScreenState extends State<TransfersScreen> {
         spacing: 12,
         runSpacing: 12,
         children: [
-          if (wide) const SidebarToggle(),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,

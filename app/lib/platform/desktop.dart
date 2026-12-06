@@ -7,8 +7,10 @@ import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as win;
 
+import '../app.dart' show appNavigatorKey;
 import '../node/models.dart';
 import '../state/app_state.dart';
+import '../ui/close_dialog.dart';
 import '../ui/format.dart' show formatBytes;
 import 'notifier.dart';
 
@@ -45,10 +47,12 @@ class DesktopShell {
   bool _toldAboutTray = false;
   bool? _loginApplied;
   bool _quitting = false;
-  bool? _closeToTray;
+  bool _asking = false;
+  int? _closeMode;
 
-  /// Windows: the runner hides the window on close itself (a close request can't be
-  /// cancelled from Dart there); see `windows/runner/flutter_window.cpp`.
+  /// Windows: a close request can't be cancelled from Dart there, so the runner acts
+  /// on it itself: 0 closes, 1 hides to the tray, 2 asks Dart (`closeRequested`); see
+  /// `windows/runner/flutter_window.cpp`.
   static const _runner = MethodChannel('localdrop/window');
 
   /// Sets everything up once the state is ready. Returns `null` off desktop.
@@ -60,6 +64,7 @@ class DesktopShell {
     if (Platform.isWindows) {
       _runner.setMethodCallHandler((call) async {
         if (call.method == 'hiddenToTray') shell._hiddenToTray();
+        if (call.method == 'closeRequested') unawaited(shell._onClose());
       });
     } else {
       window.addListener(shell._onWindowEvent);
@@ -83,15 +88,39 @@ class DesktopShell {
 
   FutureOr<void> _onWindowEvent(win.WindowEvent e) {
     if (e is! win.WindowCloseRequestedEvent || _quitting) return null;
-    if (!state.joined || !state.prefs.runInBackground) {
-      unawaited(quit());
-      e.request.cancel();
-      return null;
-    }
     e.request.cancel();
+    unawaited(_onClose());
+    return null;
+  }
+
+  /// The window's close button (`d-close`): ask, hide to the tray or quit, as
+  /// Settings › General says. Not joined yet: nothing runs in the background, quit.
+  Future<void> _onClose() async {
+    if (_quitting || _asking) return;
+    if (!state.joined) return quit();
+    var action = state.prefs.closeAction;
+    if (action == CloseAction.ask) {
+      final context = appNavigatorKey.currentContext;
+      if (context == null) return _toTray();
+      _asking = true;
+      final CloseChoice? choice;
+      try {
+        choice = await showCloseDialog(context, running: state.runningCount);
+      } finally {
+        _asking = false;
+      }
+      if (choice == null) return;
+      action = choice.action;
+      if (choice.remember) {
+        await state.setPrefs(state.prefs.copyWith(closeAction: action));
+      }
+    }
+    action == CloseAction.quit ? await quit() : _toTray();
+  }
+
+  void _toTray() {
     _window.hide();
     _hiddenToTray();
-    return null;
   }
 
   void _hiddenToTray() {
@@ -109,6 +138,7 @@ class DesktopShell {
   Future<void> quit() async {
     _quitting = true;
     _menuTimer?.cancel();
+    await state.flushLayout();
     await _notes.dispose();
     _tray?.dispose();
     try {
@@ -121,10 +151,14 @@ class DesktopShell {
 
   void _onState() {
     _applyLoginItem();
-    final toTray = state.joined && state.prefs.runInBackground;
-    if (Platform.isWindows && toTray != _closeToTray && !_quitting) {
-      _closeToTray = toTray;
-      unawaited(_runner.invokeMethod<void>('setCloseToTray', toTray));
+    final mode = !state.joined
+        ? 0
+        : state.prefs.closeAction == CloseAction.tray
+        ? 1
+        : 2;
+    if (Platform.isWindows && mode != _closeMode && !_quitting) {
+      _closeMode = mode;
+      unawaited(_runner.invokeMethod<void>('setCloseMode', mode));
     }
     // Progress arrives ~4/s; the menu is rebuilt at most once a second.
     _menuTimer ??= Timer(const Duration(seconds: 1), () {

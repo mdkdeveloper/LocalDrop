@@ -87,10 +87,6 @@ class _DeviceScreenState extends State<DeviceScreen> {
       children: [
         Row(
           children: [
-            if (isWide(context)) ...[
-              const SidebarToggle(),
-              const SizedBox(width: 8),
-            ],
             DeviceAvatar(d, size: 48),
             const SizedBox(width: 16),
             Expanded(

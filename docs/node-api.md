@@ -214,7 +214,8 @@ files (`FileState::Kept`), and applies the share's conflict policy (`Auto(mode)`
 | `default_accept()`, `set_default_accept(AcceptPolicy)` — devices without their own policy | `d-defaults`, `settings` |
 | `deferred_inbox_dir() -> Option<path>`, `set_deferred_inbox_dir(Option<path>)` — files from offline queues; `None` = like the inbox | `d-general` |
 | `device_folders(device) -> DeviceFolders{inbox_dir, deferred_inbox_dir}`, `set_device_folders(..)` — both `None` = like the app settings; dropped with `forget_device` | `d-device`, `device` |
-| `app_prefs() -> AppPrefs`, `set_app_prefs(AppPrefs)` | `d-general`, `settings`, `notifs` |
+| `app_prefs() -> AppPrefs`, `set_app_prefs(AppPrefs)` — theme, startup, notifications, `close_action` (`Ask`/`Tray`/`Quit`) | `d-general`, `settings`, `notifs`, `d-close` |
+| `ui_layout() -> String`, `set_ui_layout(String)` — the app's view layout (sidebar collapsed, browse mode, columns per view) as its own JSON; the node only keeps it | `d-split`, `d-columns` |
 
 All of them are saved in `settings.json`. Where a job lands: for a job from a sender's
 offline queue, the device's own folder for that, else the app's, else the inbox; the

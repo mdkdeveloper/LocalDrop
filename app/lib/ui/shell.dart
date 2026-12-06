@@ -319,15 +319,15 @@ class _ShellState extends State<Shell> {
       body: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Settings and the first search keep it: they have no other way out.
-          ValueListenableBuilder(
-            valueListenable: sidebarShown,
-            builder: (context, shown, _) =>
-                shown ||
-                    place == const SectionPlace(Section.settings) ||
-                    place == const LookingPlace()
-                ? _Sidebar(place: place, onGo: _go)
-                : const SizedBox.shrink(),
+          // Collapsed, it stays as a rail of icons (`d-split`), so every place keeps
+          // its way out.
+          ListenableBuilder(
+            listenable: AppScope.of(context).layout,
+            builder: (context, _) => _Sidebar(
+              place: place,
+              onGo: _go,
+              collapsed: AppScope.of(context).layout.sidebarCollapsed,
+            ),
           ),
           Expanded(
             child: Column(
@@ -398,9 +398,16 @@ class _ShellState extends State<Shell> {
 }
 
 class _Sidebar extends StatelessWidget {
-  const _Sidebar({required this.place, required this.onGo});
+  const _Sidebar({
+    required this.place,
+    required this.onGo,
+    this.collapsed = false,
+  });
   final Place place;
   final ValueChanged<Place> onGo;
+
+  /// Icons only, in a narrow bar; the same items and badges.
+  final bool collapsed;
 
   @override
   Widget build(BuildContext context) {
@@ -428,6 +435,10 @@ class _Sidebar extends StatelessWidget {
   }
 
   Widget _deviceItem(DeviceView d) => _SideItem(
+    collapsed: collapsed,
+    badge: d.presence == Presence.offline && d.queuedJobs > 0
+        ? '${d.queuedJobs}'
+        : null,
     selected: place == DevicePlace(d.id),
     lead: DeviceAvatar(d, size: 28),
     title: d.name,
@@ -455,61 +466,85 @@ class _Sidebar extends StatelessWidget {
     List<DeviceView> offline,
     Widget Function(DeviceView) device,
   ) {
+    final logo = Container(
+      width: 28,
+      height: 28,
+      decoration: BoxDecoration(
+        color: c.accent,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Icon(Icons.swap_vert_rounded, size: 18, color: c.onAccent),
+    );
+    final toggle = IconButton(
+      key: const Key('sidebar-toggle'),
+      tooltip: collapsed ? 'Expand sidebar' : 'Collapse sidebar',
+      visualDensity: VisualDensity.compact,
+      icon: Icon(
+        collapsed ? Icons.view_sidebar_outlined : Icons.view_sidebar,
+        size: 20,
+        color: c.mute,
+      ),
+      onPressed: () => s.layout.sidebarCollapsed = !collapsed,
+    );
     return Container(
-      width: LdSize.sidebarWidth,
+      width: collapsed ? LdSize.sidebarRailWidth : LdSize.sidebarWidth,
       decoration: BoxDecoration(
         color: c.surface,
         border: Border(right: BorderSide(color: c.line)),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 16, 12, 16),
+      padding: collapsed
+          ? const EdgeInsets.fromLTRB(8, 16, 8, 16)
+          : const EdgeInsets.fromLTRB(12, 16, 12, 16),
+      clipBehavior: Clip.hardEdge,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(6, 4, 6, 12),
-            child: Row(
-              children: [
-                Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: c.accent,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Icon(
-                    Icons.swap_vert_rounded,
-                    size: 18,
-                    color: c.onAccent,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'LocalDrop',
-                        style: t.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
+          if (collapsed)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 8),
+              child: Column(
+                children: [logo, const SizedBox(height: 8), toggle],
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 4, 0, 12),
+              child: Row(
+                children: [
+                  logo,
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'LocalDrop',
+                          style: t.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                      ),
-                      Text(
-                        '${s.group?.name} · ${s.group?.fingerprint}',
-                        style: t.bodySmall,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
+                        Text(
+                          '${s.group?.name} · ${s.group?.fingerprint}',
+                          style: t.bodySmall,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                  toggle,
+                ],
+              ),
             ),
-          ),
           Expanded(
             child: ListView(
               children: [
-                const SectionLabel('Devices'),
+                if (collapsed)
+                  Divider(height: 17, color: c.line)
+                else
+                  const SectionLabel('Devices'),
                 if (online.isEmpty)
                   _SideItem(
+                    collapsed: collapsed,
                     selected: place == const LookingPlace(),
                     onTap: () => onGo(const LookingPlace()),
                     lead: SizedBox(
@@ -536,13 +571,18 @@ class _Sidebar extends StatelessWidget {
                   ),
                 ...online.map(device),
                 if (offline.isNotEmpty) ...[
-                  const SectionLabel('Known · offline'),
+                  if (collapsed)
+                    Divider(height: 17, color: c.line)
+                  else
+                    const SectionLabel('Known · offline'),
                   ...offline.map(device),
                 ],
               ],
             ),
           ),
           _SideItem(
+            collapsed: collapsed,
+            badge: s.runningCount > 0 ? '${s.runningCount}' : null,
             selected: place == const SectionPlace(Section.transfers),
             lead: Icon(Icons.swap_vert, color: c.mute),
             title: 'Transfers',
@@ -552,6 +592,7 @@ class _Sidebar extends StatelessWidget {
             onTap: () => onGo(const SectionPlace(Section.transfers)),
           ),
           _SideItem(
+            collapsed: collapsed,
             selected: place == const SectionPlace(Section.settings),
             lead: Icon(Icons.settings_outlined, color: c.mute),
             title: 'Settings',
@@ -571,7 +612,13 @@ class _SideItem extends StatelessWidget {
     this.sub,
     this.trailing,
     this.onTap,
+    this.collapsed = false,
+    this.badge,
   });
+
+  /// Rail: the icon only, the name in a tooltip, [badge] on the icon.
+  final bool collapsed;
+  final String? badge;
 
   final bool selected;
   final Widget lead;
@@ -584,6 +631,35 @@ class _SideItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.ld;
     final t = Theme.of(context).textTheme;
+    if (collapsed) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Tooltip(
+          message: [title, if (sub != null && sub!.isNotEmpty) sub].join(' · '),
+          waitDuration: const Duration(milliseconds: 400),
+          child: Material(
+            color: selected ? c.surface2 : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: onTap,
+              child: SizedBox(
+                height: 44,
+                child: Center(
+                  child: Badge(
+                    isLabelVisible: badge != null,
+                    label: Text(badge ?? ''),
+                    backgroundColor: c.accent,
+                    textColor: c.onAccent,
+                    child: lead,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: Material(

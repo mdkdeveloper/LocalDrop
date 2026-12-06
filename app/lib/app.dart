@@ -17,6 +17,10 @@ class AppScope extends InheritedNotifier<AppState> {
       context.dependOnInheritedWidgetOfExactType<AppScope>()!.notifier!;
 }
 
+/// The app's navigator, for dialogs that start outside the widget tree (closing the
+/// window, `d-close`).
+final appNavigatorKey = GlobalKey<NavigatorState>();
+
 class LocalDropApp extends StatelessWidget {
   const LocalDropApp({
     super.key,
@@ -33,6 +37,7 @@ class LocalDropApp extends StatelessWidget {
     builder: (context, theme, _) => AppScope(
       state: state,
       child: MaterialApp(
+        navigatorKey: appNavigatorKey,
         title: 'LocalDrop',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(Brightness.light),
