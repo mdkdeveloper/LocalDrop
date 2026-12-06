@@ -165,7 +165,8 @@ General › *Permissions* opens the same list.
 
 - Permissions: `INTERNET`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`,
   `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE` (+ type `dataSync`), `POST_NOTIFICATIONS`,
-  `NEARBY_WIFI_DEVICES` (API 33+, with `neverForLocation`).
+  `NEARBY_WIFI_DEVICES` (API 33+, with `neverForLocation`), `REQUEST_INSTALL_PACKAGES`
+  (received `.apk` files, see *Opening files* below).
 - Acquire a `WifiManager.MulticastLock` while discovering.
 - Bind sockets to the Wi-Fi `Network` so LAN traffic never goes over mobile data. Wi-Fi
   names need `ACCESS_FINE_LOCATION`, asked only if the user wants them
@@ -240,6 +241,16 @@ General › *Permissions* opens the same list.
   screen) unless granted. Without it only folders in `Download/` or `Documents/` are
   taken. Deleting in a share uses its trash (`.localdrop/trash`), since Android has no
   system trash.
+- **Opening files** (`platform/open_file.dart`, `AndroidBridge.openFile`): a file on
+  *This phone* (long press, or *Open* on the selection) or a received file in a job's
+  details opens with `ACTION_VIEW` on a `content://` URI from a `FileProvider`
+  (`res/xml/file_paths.xml`): photos in the gallery, videos in the player, the rest in
+  whichever app Android picks. Only that file is granted, read-only. An `.apk` goes to
+  the package installer; that needs `REQUEST_INSTALL_PACKAGES` and *Install unknown
+  apps* for LocalDrop, whose settings page opens the first time (the install goes on
+  when the user comes back with it allowed). The installer itself asks the user to
+  confirm every install. Desktops open files with `explorer` / `open` / `xdg-open`
+  (double click, or right click › *Open* / *Show in folder*).
 - **Logs**: the node's log goes to logcat (`adb logcat | grep localdrop_`).
 
 ## iOS

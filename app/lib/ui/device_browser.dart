@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import '../node/models.dart';
 import '../node/node_client.dart';
+import '../platform/open_file.dart';
 import '../state/view_layout.dart';
 import '../theme/theme.dart';
 import 'device_screen.dart' show DeviceScreen, SendButton;
@@ -377,6 +378,22 @@ class LocalPane extends ChangeNotifier {
   void toggle(String path, bool on) {
     on ? selected.add(path) : selected.remove(path);
     notifyListeners();
+  }
+
+  (String, DateTime)? _lastTap;
+
+  /// Whether this tap on [path] is the second of a double click. Not a
+  /// double-tap recognizer: that would hold every single click back until the
+  /// double-click time is over.
+  bool secondTap(String path) {
+    final now = DateTime.now();
+    final last = _lastTap;
+    final second =
+        last != null &&
+        last.$1 == path &&
+        now.difference(last.$2) < const Duration(milliseconds: 500);
+    _lastTap = second ? null : (path, now);
+    return second;
   }
 }
 
@@ -1372,6 +1389,7 @@ class _Row extends StatelessWidget {
     this.selected,
     this.onSelect,
     this.onOpen,
+    this.onMenu,
     this.accent = false,
     this.cells,
   });
@@ -1382,6 +1400,9 @@ class _Row extends StatelessWidget {
   final bool? selected;
   final ValueChanged<bool>? onSelect;
   final VoidCallback? onOpen;
+
+  /// The row's menu at a position: right click, or a long press on phones.
+  final void Function(Offset at)? onMenu;
   final bool accent;
 
   /// Detail columns: text and width.
@@ -1391,7 +1412,8 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.ld;
     final sel = selected;
-    return Material(
+    final menu = onMenu;
+    final row = Material(
       color: sel == true ? c.accentSoft : Colors.transparent,
       child: InkWell(
         onTap: onOpen ?? (sel == null ? null : () => onSelect?.call(!sel)),
@@ -1440,6 +1462,12 @@ class _Row extends StatelessWidget {
           ),
         ),
       ),
+    );
+    if (menu == null) return row;
+    return GestureDetector(
+      onSecondaryTapUp: (d) => menu(d.globalPosition),
+      onLongPressStart: (d) => menu(d.globalPosition),
+      child: row,
     );
   }
 }
@@ -2298,7 +2326,15 @@ class _LocalPaneView extends StatelessWidget {
                         )
                       : null,
                   selected: pane.selected.contains(e.path),
-                  onSelect: (on) => pane.toggle(e.path, on),
+                  onSelect: (on) {
+                    // Desktop: a double click opens the file in its app.
+                    if (!phone && !e.isDir && pane.secondTap(e.path)) {
+                      pane.toggle(e.path, true);
+                      openFileFor(context, e.path);
+                    } else {
+                      pane.toggle(e.path, on);
+                    }
+                  },
                   cells: _cellsFor(
                     cols,
                     name: e.name,
@@ -2307,6 +2343,9 @@ class _LocalPaneView extends StatelessWidget {
                     modified: e.modified,
                   ),
                   onOpen: e.isDir ? () => pane.open(LocalLoc(e.path)) : null,
+                  onMenu: e.isDir
+                      ? null
+                      : (at) => showFileMenu(context, at, e.path),
                 ),
               ),
           ],
@@ -2662,6 +2701,16 @@ class _PhoneBrowserState extends State<PhoneBrowser>
     );
   }
 
+  /// The one file selected on *This phone* (`null`: none, several, or a folder).
+  String? get _singleLocalFile {
+    final sel = _localPane.selected;
+    if (sel.length != 1) return null;
+    final e = _localPane.entries
+        ?.where((e) => e.path == sel.single)
+        .firstOrNull;
+    return e == null || e.isDir ? null : e.path;
+  }
+
   /// `cmd_bar`: what the selection can do, else the transfer in flight.
   Widget _commands(BuildContext context, DeviceView d, bool online) {
     final t = Theme.of(context).textTheme;
@@ -2739,6 +2788,13 @@ class _PhoneBrowserState extends State<PhoneBrowser>
           Row(
             children: left
                 ? [
+                    if (_singleLocalFile case final f?)
+                      cmd(
+                        'open-local',
+                        isApk(f) ? Icons.install_mobile : Icons.open_in_new,
+                        isApk(f) ? 'Install' : 'Open',
+                        () => openFileFor(context, f),
+                      ),
                     cmd(
                       'copy-right',
                       Icons.arrow_forward,

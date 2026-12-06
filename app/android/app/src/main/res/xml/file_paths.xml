@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What AndroidBridge.openFile may hand to other apps: files anywhere LocalDrop browses
+     (internal storage, SD cards, its own cache). Each grant covers one file only. -->
+<paths>
+    <external-path name="storage" path="." />
+    <cache-path name="cache" path="." />
+    <!-- SD cards (/storage/XXXX-XXXX) have no dedicated tag. -->
+    <root-path name="root" path="/" />
+</paths>
