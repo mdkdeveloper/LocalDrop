@@ -164,6 +164,38 @@ void main() {
     expect(find.byTooltip('Expand sidebar'), findsOneWidget);
   });
 
+  testWidgets('desktop: sidebar icons keep their place while it animates', (
+    tester,
+  ) async {
+    await pumpApp(tester, size: const Size(1400, 900));
+    await join(tester);
+    await tester.tap(find.text('Decline'));
+    await tester.pumpAndSettle();
+    Offset settings() =>
+        tester.getCenter(find.byIcon(Icons.settings_outlined).first);
+    Offset transfers() => tester.getCenter(find.byIcon(Icons.swap_vert).first);
+    final s0 = settings(), t0 = transfers();
+
+    await tester.tap(find.byKey(const Key('sidebar-toggle')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    // Mid-animation: narrower, but no icon moved.
+    expect(settings(), s0);
+    expect(transfers(), t0);
+    await tester.pumpAndSettle();
+    expect(settings(), s0);
+    expect(transfers(), t0);
+
+    await tester.tap(find.byKey(const Key('sidebar-toggle')));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(settings(), s0);
+    await tester.pumpAndSettle();
+    expect(settings(), s0);
+    expect(transfers(), t0);
+    // Let the layout save run.
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('closing asks: tray or quit, remembered on request', (
     tester,
   ) async {
