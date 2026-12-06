@@ -89,9 +89,11 @@ pub struct DeviceIdentity {
 impl DeviceIdentity {
     /// Generates a fresh identity using the OS random number generator.
     pub fn generate() -> Self {
-        Self {
-            signing_key: SigningKey::generate(&mut rand::rngs::OsRng),
-        }
+        use rand::RngCore;
+        // An Ed25519 secret key is 32 uniformly random bytes (RFC 8032 §5.1.5).
+        let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+        rand::rngs::OsRng.fill_bytes(seed.as_mut());
+        Self::from_secret_bytes(&seed)
     }
 
     /// Restores an identity from its 32-byte secret seed.

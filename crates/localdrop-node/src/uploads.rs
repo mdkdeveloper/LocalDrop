@@ -326,6 +326,16 @@ mod node_tests {
         fs::write(src.join("c.txt"), b"new c").unwrap();
         fs::create_dir_all(target).unwrap();
         fs::write(target.join("a.txt"), b"old a").unwrap();
+        // Same size as the new a.txt: an older mtime is what makes it differ. Without
+        // it both writes can get the same mtime (coarse file system clocks on Linux
+        // and macOS) and the old file passes as identical.
+        let t = fs::metadata(src.join("a.txt")).unwrap().modified().unwrap();
+        fs::File::options()
+            .write(true)
+            .open(target.join("a.txt"))
+            .unwrap()
+            .set_modified(t - std::time::Duration::from_secs(3600))
+            .unwrap();
         fs::write(target.join("b.txt"), b"same b").unwrap();
         let t = fs::metadata(src.join("b.txt")).unwrap().modified().unwrap();
         fs::File::options()
