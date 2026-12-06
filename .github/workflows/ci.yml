@@ -45,6 +45,10 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Desktop headers (native asset hooks)
+        # `dart run` builds native assets, and cnativeapi's hook needs these.
+        working-directory: .
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libx11-dev libxi-dev pkg-config
       - run: flutter pub get
       - name: Tokens are up to date
         run: dart run tool/gen_tokens.dart && git diff --exit-code lib/theme/tokens.g.dart
