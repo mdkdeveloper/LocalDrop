@@ -25,6 +25,8 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
+    <!-- Received .apk files open in the package installer (the user confirms each). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Nearby devices (Android 13+); LocalDrop never derives a location from it. -->
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"
@@ -73,6 +75,17 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <!-- Files opened in other apps (photos, videos, APKs): one content:// URI at a
+             time, readable only by the app it is handed to (AndroidBridge.openFile). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
         <service
             android:name=".TransferService"
             android:exported="false"

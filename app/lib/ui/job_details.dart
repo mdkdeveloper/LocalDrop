@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
 import '../node/models.dart';
+import '../platform/open_file.dart';
 import '../theme/theme.dart';
 import 'dialogs.dart';
 import 'format.dart';
@@ -29,6 +30,9 @@ class JobDetailsScreen extends StatefulWidget {
 class _JobDetailsScreenState extends State<JobDetailsScreen> {
   _FileFilter _filter = _FileFilter.all;
   List<JobFile>? _files;
+
+  /// Where received files landed, by file index (incoming jobs).
+  Map<int, String> _landed = const {};
   String? _error;
   JobState? _seenState;
   Timer? _refresh;
@@ -56,8 +60,18 @@ class _JobDetailsScreenState extends State<JobDetailsScreen> {
 
   Future<void> _load() async {
     try {
-      final files = await AppScope.of(context).node.jobFiles(widget.jobId);
-      if (mounted) setState(() => _files = files);
+      final s = AppScope.of(context);
+      final incoming = s.jobs[widget.jobId]?.direction == Direction.incoming;
+      final files = await s.node.jobFiles(widget.jobId);
+      final landed = incoming
+          ? landedPaths(files, await s.node.receivedPaths(widget.jobId))
+          : const <int, String>{};
+      if (mounted) {
+        setState(() {
+          _files = files;
+          _landed = landed;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _error = e is StateError ? e.message : '$e');
     }
@@ -245,7 +259,8 @@ class _JobDetailsScreenState extends State<JobDetailsScreen> {
           else
             GroupCard(
               children: [
-                for (final f in shown.take(500)) _FileRow(f, job),
+                for (final f in shown.take(500))
+                  _FileRow(f, job, landed: _landed[f.index]),
                 if (shown.length > 500)
                   ListTile(
                     title: Text(
@@ -280,10 +295,38 @@ class _Fact extends StatelessWidget {
   }
 }
 
+/// Matches the paths received files landed at (`receivedPaths`, in file-index order)
+/// to the job's files: by index when every done file has one, else by the end of the
+/// path (a file renamed on a conflict then has none).
+@visibleForTesting
+Map<int, String> landedPaths(List<JobFile> files, List<String> paths) {
+  final done = [
+    for (final f in files)
+      if (f.state == FileState.done) f,
+  ]..sort((a, b) => a.index.compareTo(b.index));
+  if (done.length == paths.length) {
+    return {for (final (i, f) in done.indexed) f.index: paths[i]};
+  }
+  final out = <int, String>{};
+  for (final f in done) {
+    final tail = '/${f.path}';
+    for (final p in paths) {
+      if (p.replaceAll(r'\', '/').endsWith(tail)) {
+        out[f.index] = p;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 class _FileRow extends StatelessWidget {
-  const _FileRow(this.file, this.job);
+  const _FileRow(this.file, this.job, {this.landed});
   final JobFile file;
   final JobView job;
+
+  /// Where it was received to: the row opens it.
+  final String? landed;
 
   @override
   Widget build(BuildContext context) {
@@ -324,6 +367,20 @@ class _FileRow extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
       ),
       trailing: StateChip(label, tone: tone),
+      onTap: switch (landed) {
+        final p? => () => openFileFor(context, p),
+        null => null,
+      },
+      onLongPress: switch (landed) {
+        final p? => () {
+          final box = context.findRenderObject() as RenderBox?;
+          final at = box == null
+              ? Offset.zero
+              : box.localToGlobal(box.size.centerRight(Offset.zero));
+          showFileMenu(context, at, p);
+        },
+        null => null,
+      },
     );
   }
 }

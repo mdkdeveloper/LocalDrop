@@ -2,6 +2,7 @@ package dev.localdrop.localdrop
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
@@ -16,6 +17,8 @@ import android.provider.OpenableColumns
 import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
 import android.provider.Settings
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -35,7 +38,9 @@ import java.util.concurrent.Executors
  * - `importFiles`: URIs (files or folder trees) → paths of streamed copies in the outbox;
  * - `takeShared`: what another app shared (*Share › LocalDrop*) and nobody took yet;
  * - `watchWifi`: (re)starts following the Wi-Fi network (binding and name);
- * - `scan`: received files to index in MediaStore.
+ * - `scan`: received files to index in MediaStore;
+ * - `openFile`: a file by path, in the app Android picks for its type (an `.apk` in the
+ *   package installer, asking for *Install unknown apps* first): `opened` or `denied`.
  *
  * Here → Dart: `pauseAll` (the service notification's *Pause*), `shared` (something was
  * shared: call `takeShared`), `wifi` (the Wi-Fi name, or null).
@@ -46,6 +51,7 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
     private val channel = MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL)
     private var multicastLock: WifiManager.MulticastLock? = null
     private var pendingPick: Pair<Int, MethodChannel.Result>? = null
+    private var pendingInstall: Pair<File, MethodChannel.Result>? = null
     private var shared: List<Map<String, Any?>> = emptyList()
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -106,6 +112,7 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
                 scan(call.arguments as List<String>)
                 result.success(null)
             }
+            "openFile" -> openFile(File(call.arguments as String), result)
             else -> result.notImplemented()
         }
     }
@@ -166,6 +173,12 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
 
     /** From [MainActivity.onActivityResult]; `true` if it was ours. */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode == INSTALL_PERMISSION) {
+            val (file, result) = pendingInstall ?: return true
+            pendingInstall = null
+            if (canInstall()) view(file, result) else result.success("denied")
+            return true
+        }
         if (requestCode !in listOf(PICK_FILES, PICK_FOLDER, PICK_PATH)) return false
         val (code, result) = pendingPick ?: return true
         if (code != requestCode) return true
@@ -422,6 +435,70 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
         }
     }
 
+    // -- opening files -------------------------------------------------------------------
+
+    /**
+     * `ACTION_VIEW` on a `content://` URI from our [FileProvider]: photos open in the
+     * gallery, videos in the player, documents in their apps. Only that one file is
+     * readable by the app that opens it, and only while it needs it.
+     *
+     * An `.apk` goes to the package installer, which needs *Install unknown apps* for
+     * LocalDrop (Android 8+): without it the setting is opened first, and the install
+     * goes on when the user comes back with it allowed.
+     */
+    private fun openFile(file: File, result: MethodChannel.Result) {
+        if (!file.isFile) return result.error("missing", "The file is gone.", null)
+        if (isApk(file) && !canInstall()) {
+            val a = activity ?: return result.error("no-window", "LocalDrop isn't open", null)
+            pendingInstall?.second?.success("denied")
+            pendingInstall = file to result
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            )
+            try {
+                @Suppress("DEPRECATION") // FlutterActivity is not a ComponentActivity.
+                a.startActivityForResult(intent, INSTALL_PERMISSION)
+            } catch (e: ActivityNotFoundException) {
+                pendingInstall = null
+                result.success("denied")
+            }
+            return
+        }
+        view(file, result)
+    }
+
+    private fun view(file: File, result: MethodChannel.Result) {
+        val uri = try {
+            FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        } catch (e: IllegalArgumentException) {
+            return result.error("not-shareable", "LocalDrop can't open files in this folder.", null)
+        }
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mimeOf(file))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val starter: Context = activity ?: context.also { intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        try {
+            starter.startActivity(intent)
+            result.success("opened")
+        } catch (e: ActivityNotFoundException) {
+            result.error("no-app", "No app on this phone opens ${file.extension.ifEmpty { "this kind of" }} files.", null)
+        }
+    }
+
+    private fun isApk(file: File) = file.extension.equals("apk", ignoreCase = true)
+
+    private fun canInstall(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+
+    private fun mimeOf(file: File): String =
+        if (isApk(file)) {
+            "application/vnd.android.package-archive"
+        } else {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
+                ?: "*/*"
+        }
+
     /** Multicast packets reach the app only while this lock is held (mDNS discovery). */
     @SuppressLint("WifiManagerLeak")
     private fun setMulticast(on: Boolean) {
@@ -438,6 +515,7 @@ class AndroidBridge private constructor(private val context: Context, engine: Fl
         private const val PICK_FILES = 0x1D01
         private const val PICK_FOLDER = 0x1D02
         private const val PICK_PATH = 0x1D03
+        private const val INSTALL_PERMISSION = 0x1D04
         var instance: AndroidBridge? = null
             private set
 
